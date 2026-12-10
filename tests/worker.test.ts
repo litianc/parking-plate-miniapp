@@ -73,6 +73,11 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(html).toContain('enableHighAccuracy:true');
     expect(html).toContain('/api/location');
     expect(html).toContain('contactShared');
+    expect(html).toContain('format-detection');
+    expect(html).toContain('contactCard');
+    expect(html).toContain('contactNum');
+    expect(html).toContain('copyPhoneBtn');
+    expect(html).toContain('一键呼叫');
 
     // Zero leaked secrets or owner phone numbers
     expect(html).not.toContain(env.ADMIN_PASSWORD!);

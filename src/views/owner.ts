@@ -38,6 +38,7 @@ export function renderOwnerConfirmPage(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <meta name="robots" content="noindex,nofollow">
+<meta name="format-detection" content="telephone=yes">
 <title>车主接单确认 · ${escapeHtml(settings.carTitle)}</title>
 <style>
 :root{

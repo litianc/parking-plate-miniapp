@@ -13,6 +13,7 @@ import {
   createAdminSessionToken,
   generateRandomToken,
   isAdminAuthorized,
+  isDeviceBlocked,
   listBlockedDevices,
   readBoundedJsonBody,
   recordAdminLoginFailure,
@@ -23,11 +24,13 @@ import {
   verifySameOriginRequest,
 } from './security';
 import {
+  consumeDailyPaidEscalationQuota,
   createDelayTicket,
   getOrInitSettings,
   getRequestRecord,
   listRecentRequests,
   rotatePlateToken,
+  sanitizePushPlusChannels,
   saveRequestRecord,
   saveSettings,
   toPublicRequestStatus,
@@ -35,11 +38,13 @@ import {
   verifyDelayTicket,
 } from './store';
 import {
+  PUSHPLUS_ESCALATION_MODES,
   SCENARIO_MAP,
   type CarSettings,
   type Env,
   type MoveRequestRecord,
   type OwnerMode,
+  type PushPlusEscalationMode,
   type ResponderRole,
   type ScenarioCode,
 } from './types';
@@ -134,6 +139,10 @@ function isValidScenario(val: unknown): val is ScenarioCode {
 
 function isValidOwnerMode(val: unknown): val is OwnerMode {
   return val === 'active' || val === 'quick_back' || val === 'dnd';
+}
+
+function isValidEscalationMode(val: unknown): val is PushPlusEscalationMode {
+  return typeof val === 'string' && (PUSHPLUS_ESCALATION_MODES as readonly string[]).includes(val);
 }
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
@@ -328,6 +337,116 @@ export default {
           requestId: record.id,
           status: record.status,
           nextDelayTicket,
+        });
+      }
+
+      // 3b. Requester 1-time 60s unacknowledged escalation: POST /api/urge
+      if (method === 'POST' && pathname === '/api/urge') {
+        const parsed = await readBoundedJsonBody<{ requestId?: unknown; plateToken?: unknown }>(request);
+        if (!parsed.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: parsed.code, message: parsed.message },
+            parsed.status,
+          );
+        }
+
+        const { requestId, plateToken } = parsed.data;
+        if (
+          typeof requestId !== 'string' ||
+          typeof plateToken !== 'string' ||
+          !requestId ||
+          !plateToken ||
+          plateToken.length > 128
+        ) {
+          return jsonResponse(request.url, { ok: false, message: '请求参数不完整' }, 400);
+        }
+
+        const settings = await getOrInitSettings(env);
+        const validPlate = await constantTimeEqualStrings(plateToken, settings.plateToken);
+        if (!validPlate) {
+          return jsonResponse(request.url, { ok: false, message: '码牌链接不存在或已失效' }, 404);
+        }
+
+        const deviceHash = await computeDeviceHash(request);
+        if (await isDeviceBlocked(env.MOVE_CAR_KV, deviceHash)) {
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'BLOCKED',
+              message: '该设备已被车主限制发送提醒，如有误判请联系现场物业协助。',
+            },
+            403,
+          );
+        }
+
+        const record = await getRequestRecord(env.MOVE_CAR_KV, requestId);
+        if (!record) {
+          return jsonResponse(request.url, { ok: false, message: '请求记录不存在或已过期' }, 404);
+        }
+
+        if (record.status !== 'pending') {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'ALREADY_HANDLED', message: '车主已接单或处理完成，无需重复催促' },
+            409,
+          );
+        }
+
+        if (record.urgedAt) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'ALREADY_URGED', message: '每单仅限发起一次二次加急强呼，请稍候车主赶来' },
+            429,
+          );
+        }
+
+        const now = Date.now();
+        const urgeAfterSec = Math.max(30, settings.urgeAfterSeconds);
+        const requiredMs = urgeAfterSec * 1000 - 2000;
+        const elapsedMs = now - record.createdAt;
+        if (elapsedMs < requiredMs) {
+          const waitSeconds = Math.max(1, Math.ceil((urgeAfterSec * 1000 - elapsedMs) / 1000));
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'URGE_TOO_EARLY',
+              waitSeconds,
+              message: `距离首次呼叫还未满 ${urgeAfterSec} 秒，请再等待 ${waitSeconds} 秒`,
+            },
+            425,
+          );
+        }
+
+        const allowPaidEscalation =
+          settings.escalationMode !== 'free_only'
+            ? await consumeDailyPaidEscalationQuota(env.MOVE_CAR_KV, now)
+            : false;
+
+        record.urgedAt = now;
+        record.urgeCount = (record.urgeCount || 0) + 1;
+        record.updatedAt = now;
+
+        const baseUrl = resolveBaseUrl(request, env);
+        const confirmUrl = `${baseUrl}/r/${encodeURIComponent(record.id)}?t=${encodeURIComponent(record.confirmToken)}`;
+        const urgeResults = await dispatchNotifications(env, {
+          settings,
+          request: record,
+          confirmUrl,
+          isUrge: true,
+          allowPaidEscalation,
+        });
+
+        record.notifyResults = [...(record.notifyResults || []), ...urgeResults];
+        await updateRequestRecord(env.MOVE_CAR_KV, record);
+
+        return jsonResponse(request.url, {
+          ok: true,
+          urgedAt: now,
+          paidEscalationTriggered: allowPaidEscalation,
+          request: toPublicRequestStatus(record),
         });
       }
 
@@ -597,6 +716,13 @@ export default {
             cooldownSeconds: clampInt(body.cooldownSeconds, 10, 600, current.cooldownSeconds),
             noLocDelaySeconds: clampInt(body.noLocDelaySeconds, 0, 120, current.noLocDelaySeconds),
             dailyLimit: clampInt(body.dailyLimit, 1, 100, current.dailyLimit),
+            pushplusChannels: Array.isArray(body.pushplusChannels)
+              ? sanitizePushPlusChannels(body.pushplusChannels)
+              : current.pushplusChannels,
+            urgeAfterSeconds: clampInt(body.urgeAfterSeconds, 30, 300, current.urgeAfterSeconds),
+            escalationMode: isValidEscalationMode(body.escalationMode)
+              ? body.escalationMode
+              : current.escalationMode,
             updatedAt: Date.now(),
           };
           await saveSettings(env.MOVE_CAR_KV, updated);

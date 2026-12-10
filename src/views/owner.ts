@@ -1,4 +1,4 @@
-import { buildAmapUrl, buildAppleMapsUrl } from '../geo';
+import { buildAmapUrl, buildAppleMapsUrl, buildBaiduMapsUrl } from '../geo';
 import { escapeHtml } from '../security';
 import type { CarSettings, MoveRequestRecord } from '../types';
 
@@ -17,6 +17,7 @@ export function renderOwnerConfirmPage(
   record: MoveRequestRecord,
   confirmToken: string,
 ): string {
+  const baiduUrl = record.location ? buildBaiduMapsUrl(record.location, settings.carTitle) : '';
   const amapUrl = record.location ? buildAmapUrl(record.location, settings.carTitle) : '';
   const appleUrl = record.location ? buildAppleMapsUrl(record.location, settings.carTitle) : '';
 
@@ -71,6 +72,7 @@ h1{margin:8px 0 4px;font-size:20px}
   text-decoration:none;padding:10px 12px;border-radius:11px;font-size:13.5px;font-weight:600;
   background:var(--card2);color:var(--txt);border:1px solid var(--line);
 }
+.btn-link-wide{grid-column:1 / -1}
 .btn-tel{
   display:flex;align-items:center;justify-content:center;gap:8px;margin-top:10px;
   text-decoration:none;padding:11px 14px;border-radius:12px;font-weight:700;
@@ -145,8 +147,9 @@ input[type="text"]{
     ${
       record.location
         ? `<div class="btn-row">
-            <a class="btn-link" href="${escapeHtml(amapUrl)}" target="_blank" rel="noopener">🗺️ 高德地图查看</a>
-            <a class="btn-link" href="${escapeHtml(appleUrl)}" target="_blank" rel="noopener">🍎 Apple 地图</a>
+            <a class="btn-link" href="${escapeHtml(baiduUrl)}" target="_blank" rel="noopener">🗺️ 百度地图查看</a>
+            <a class="btn-link" href="${escapeHtml(amapUrl)}" target="_blank" rel="noopener">🧭 高德地图查看</a>
+            <a class="btn-link btn-link-wide" href="${escapeHtml(appleUrl)}" target="_blank" rel="noopener">🍎 Apple 地图查看</a>
           </div>`
         : ''
     }

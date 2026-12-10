@@ -6,6 +6,8 @@ import {
   type CarSettings,
   type MoveRequestRecord,
   type OwnerMode,
+  type PushPlusEscalationMode,
+  type PushPlusFreeChannel,
 } from '../types';
 
 export interface AdminChannelStatus {
@@ -397,9 +399,57 @@ th{color:var(--sub);font-weight:600}
               <input type="number" id="f_noLocDelay" min="0" max="120" value="${settings.noLocDelaySeconds}">
             </div>
           </div>
+          <div class="grid-2" style="gap:10px">
+            <div class="field">
+              <label>单设备每日上限（次）</label>
+              <input type="number" id="f_dailyLimit" min="1" max="100" value="${settings.dailyLimit}">
+            </div>
+            <div class="field">
+              <label>二次加急解锁等待（秒）</label>
+              <input type="number" id="f_urgeAfter" min="30" max="300" value="${settings.urgeAfterSeconds}">
+            </div>
+          </div>
           <div class="field">
-            <label>单设备每日上限（次）</label>
-            <input type="number" id="f_dailyLimit" min="1" max="100" value="${settings.dailyLimit}">
+            <label>PushPlus 免费并发通知渠道（首次扫码即时触发）</label>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:var(--card2);border:1px solid var(--line);font-size:13px">
+              ${(
+                [
+                  ['wechat', '微信服务号'],
+                  ['app', 'PushPlus 安卓/鸿蒙 App 强弹窗'],
+                  ['cmcc', '移动 5G 新消息短信'],
+                  ['cp', '企业微信应用'],
+                  ['extension', '桌面/浏览器插件'],
+                ] as Array<[PushPlusFreeChannel, string]>
+              )
+                .map(
+                  ([ch, label]) =>
+                    `<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" class="js-pp-ch" value="${ch}"${
+                      settings.pushplusChannels.includes(ch) ? ' checked' : ''
+                    }><span>${escapeHtml(label)}</span></label>`,
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="field">
+            <label>未接单二次加急升级方式（满 ${settings.urgeAfterSeconds} 秒未处理时由扫码方触发）</label>
+            <select id="f_escalationMode">
+              ${(
+                [
+                  ['voice', '📞 自动语音电话叫醒 (PushPlus 0.3元/通，推荐)'],
+                  ['sms', '💬 系统短信强提醒 (PushPlus 0.1元/条)'],
+                  ['sms_and_voice', '📞+💬 语音电话 + 短信双保险'],
+                  ['free_only', '🔕 仅重推免费渠道 (不产生费用)'],
+                ] as Array<[PushPlusEscalationMode, string]>
+              )
+                .map(
+                  ([m, lbl]) =>
+                    `<option value="${m}"${settings.escalationMode === m ? ' selected' : ''}>${escapeHtml(lbl)}</option>`,
+                )
+                .join('')}
+            </select>
+            <div style="font-size:11.5px;color:var(--sub);margin-top:4px">
+              注：语音/短信均在 PushPlus 官网侧托管呼叫，本 Worker 仍零存储车主手机号；需在 PushPlus 绑定本人手机号并备少量积分（可将 0592-3391712 存入通讯录防拦截），每日付费加急上限 8 次。
+            </div>
           </div>
           <button type="submit" class="btn btn-gold" style="width:100%">💾 保存车辆与防骚扰设置</button>
           <div id="settingsToast" class="toast"></div>
@@ -875,6 +925,11 @@ th{color:var(--sub);font-weight:600}
   document.getElementById('settingsForm').addEventListener('submit', async function(e) {
     e.preventDefault();
     var toast = document.getElementById('settingsToast');
+    var selectedPpChannels = [];
+    var ppBoxes = document.querySelectorAll('.js-pp-ch:checked');
+    for (var idx = 0; idx < ppBoxes.length; idx++) {
+      selectedPpChannels.push(ppBoxes[idx].value);
+    }
     var payload = {
       carTitle: document.getElementById('f_carTitle').value.trim(),
       maskedPlate: document.getElementById('f_maskedPlate').value.trim(),
@@ -883,7 +938,10 @@ th{color:var(--sub);font-weight:600}
       slogan: document.getElementById('f_slogan').value.trim(),
       cooldownSeconds: Number(document.getElementById('f_cooldown').value),
       noLocDelaySeconds: Number(document.getElementById('f_noLocDelay').value),
-      dailyLimit: Number(document.getElementById('f_dailyLimit').value)
+      dailyLimit: Number(document.getElementById('f_dailyLimit').value),
+      urgeAfterSeconds: Number(document.getElementById('f_urgeAfter').value),
+      pushplusChannels: selectedPpChannels,
+      escalationMode: document.getElementById('f_escalationMode').value
     };
     var res = await fetch('/api/admin/settings', {
       method: 'POST',

@@ -1,11 +1,67 @@
-import { generateRandomToken, signHmac, verifyHmac } from './security';
-import type { CarSettings, Env, MoveRequestRecord, PublicRequestStatus } from './types';
+import { generateRandomToken, getBeijingDateKey, signHmac, verifyHmac } from './security';
+import {
+  PUSHPLUS_ESCALATION_MODES,
+  PUSHPLUS_FREE_CHANNELS,
+  type CarSettings,
+  type Env,
+  type MoveRequestRecord,
+  type PublicRequestStatus,
+  type PushPlusEscalationMode,
+  type PushPlusFreeChannel,
+} from './types';
 
 const SETTINGS_KEY = 'settings:v1';
 const SERVER_SECRET_KEY = 'internal:signing_secret:v1';
 const RECENT_IDS_KEY = 'requests:recent_ids:v1';
 const REQUEST_TTL_SECONDS = 14 * 24 * 60 * 60;
 const MAX_RECENT_REQUESTS = 30;
+export const MAX_DAILY_PAID_ESCALATIONS = 8;
+
+export function sanitizePushPlusChannels(raw: unknown): PushPlusFreeChannel[] {
+  if (!Array.isArray(raw)) {
+    return ['wechat'];
+  }
+  const allowed = new Set<string>(PUSHPLUS_FREE_CHANNELS);
+  const filtered: PushPlusFreeChannel[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && allowed.has(item) && !filtered.includes(item as PushPlusFreeChannel)) {
+      filtered.push(item as PushPlusFreeChannel);
+    }
+  }
+  return filtered.length > 0 ? filtered : ['wechat'];
+}
+
+export function sanitizeEscalationMode(raw: unknown): PushPlusEscalationMode {
+  if (typeof raw === 'string' && (PUSHPLUS_ESCALATION_MODES as readonly string[]).includes(raw)) {
+    return raw as PushPlusEscalationMode;
+  }
+  return 'voice';
+}
+
+export function normalizeSettings(raw: CarSettings): CarSettings {
+  const urgeSec =
+    typeof raw.urgeAfterSeconds === 'number' && Number.isFinite(raw.urgeAfterSeconds)
+      ? Math.min(300, Math.max(30, Math.round(raw.urgeAfterSeconds)))
+      : 60;
+  return {
+    ...raw,
+    pushplusChannels: sanitizePushPlusChannels(raw.pushplusChannels),
+    urgeAfterSeconds: urgeSec,
+    escalationMode: sanitizeEscalationMode(raw.escalationMode),
+  };
+}
+
+export async function consumeDailyPaidEscalationQuota(kv: KVNamespace, now = Date.now()): Promise<boolean> {
+  const key = `urge_paid_daily:${getBeijingDateKey(now)}`;
+  const raw = await kv.get(key);
+  const count = raw ? Number(raw) : 0;
+  if (Number.isFinite(count) && count >= MAX_DAILY_PAID_ESCALATIONS) {
+    return false;
+  }
+  const nextCount = (Number.isFinite(count) ? count : 0) + 1;
+  await kv.put(key, String(nextCount), { expirationTtl: 48 * 60 * 60 });
+  return true;
+}
 
 export async function getInternalSigningSecret(kv: KVNamespace): Promise<string> {
   const existing = await kv.get(SERVER_SECRET_KEY);
@@ -76,7 +132,7 @@ export async function verifyDelayTicket(
 export async function getOrInitSettings(env: Env, now = Date.now()): Promise<CarSettings> {
   const existing = await env.MOVE_CAR_KV.get<CarSettings>(SETTINGS_KEY, 'json');
   if (existing && existing.plateToken) {
-    return existing;
+    return normalizeSettings(existing);
   }
 
   const defaultToken = env.DEFAULT_PLATE_TOKEN?.trim() || `i8_${generateRandomToken(16)}`;
@@ -89,6 +145,9 @@ export async function getOrInitSettings(env: Env, now = Date.now()): Promise<Car
     cooldownSeconds: 60,
     noLocDelaySeconds: 25,
     dailyLimit: 12,
+    pushplusChannels: ['wechat'],
+    urgeAfterSeconds: 60,
+    escalationMode: 'voice',
     plateToken: defaultToken,
     updatedAt: now,
   };
@@ -98,8 +157,9 @@ export async function getOrInitSettings(env: Env, now = Date.now()): Promise<Car
 }
 
 export async function saveSettings(kv: KVNamespace, settings: CarSettings): Promise<CarSettings> {
-  await kv.put(SETTINGS_KEY, JSON.stringify(settings));
-  return settings;
+  const normalized = normalizeSettings(settings);
+  await kv.put(SETTINGS_KEY, JSON.stringify(normalized));
+  return normalized;
 }
 
 export async function rotatePlateToken(
@@ -166,5 +226,6 @@ export function toPublicRequestStatus(record: MoveRequestRecord): PublicRequestS
     updatedAt: record.updatedAt,
     claimedAt: record.claimedAt,
     completedAt: record.completedAt,
+    ...(record.urgedAt ? { urgedAt: record.urgedAt } : {}),
   };
 }

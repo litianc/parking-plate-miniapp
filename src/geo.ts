@@ -1,6 +1,7 @@
 import type { GeoPoint } from './types';
 
 const PI = Math.PI;
+const X_PI = (PI * 3000.0) / 180.0;
 const A = 6378245.0;
 const EE = 0.006693421622965943;
 
@@ -42,6 +43,18 @@ export function wgs84ToGcj02(wgsLat: number, wgsLng: number): { gcjLat: number; 
   };
 }
 
+export function gcj02ToBd09(gcjLat: number, gcjLng: number): { bdLat: number; bdLng: number } {
+  if (outOfChina(gcjLat, gcjLng)) {
+    return { bdLat: gcjLat, bdLng: gcjLng };
+  }
+  const z = Math.sqrt(gcjLng * gcjLng + gcjLat * gcjLat) + 0.00002 * Math.sin(gcjLat * X_PI);
+  const theta = Math.atan2(gcjLat, gcjLng) + 0.000003 * Math.cos(gcjLng * X_PI);
+  return {
+    bdLat: Number((z * Math.sin(theta) + 0.006).toFixed(6)),
+    bdLng: Number((z * Math.cos(theta) + 0.0065).toFixed(6)),
+  };
+}
+
 export function buildGeoPoint(wgsLat: number, wgsLng: number, accuracy?: number): GeoPoint | undefined {
   if (!Number.isFinite(wgsLat) || !Number.isFinite(wgsLng)) {
     return undefined;
@@ -50,16 +63,28 @@ export function buildGeoPoint(wgsLat: number, wgsLng: number, accuracy?: number)
     return undefined;
   }
   const { gcjLat, gcjLng } = wgs84ToGcj02(wgsLat, wgsLng);
+  const { bdLat, bdLng } = gcj02ToBd09(gcjLat, gcjLng);
   return {
     wgsLat: Number(wgsLat.toFixed(6)),
     wgsLng: Number(wgsLng.toFixed(6)),
     gcjLat,
     gcjLng,
+    bdLat,
+    bdLng,
     accuracy:
       typeof accuracy === 'number' && Number.isFinite(accuracy) && accuracy >= 0
         ? Math.round(accuracy)
         : undefined,
   };
+}
+
+export function buildBaiduMapsUrl(point: GeoPoint, label = '扫码求助位置'): string {
+  const { bdLat, bdLng } =
+    typeof point.bdLat === 'number' && typeof point.bdLng === 'number'
+      ? { bdLat: point.bdLat, bdLng: point.bdLng }
+      : gcj02ToBd09(point.gcjLat, point.gcjLng);
+  const title = encodeURIComponent(label);
+  return `https://api.map.baidu.com/marker?location=${bdLat},${bdLng}&title=${title}&content=${title}&output=html&coord_type=bd09ll&src=webapp.car.i8`;
 }
 
 export function buildAmapUrl(point: GeoPoint, label = '扫码求助位置'): string {

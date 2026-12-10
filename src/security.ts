@@ -441,6 +441,15 @@ export function getBeijingDateKey(now = Date.now()): string {
   return `${y}-${m}-${day}`;
 }
 
+export async function isDeviceBlocked(
+  kv: KVNamespace,
+  deviceHash: string,
+  now = Date.now(),
+): Promise<boolean> {
+  const blocked = await kv.get<BlockedDeviceRecord>(`block:${deviceHash}`, 'json');
+  return Boolean(blocked && blocked.expiresAt > now);
+}
+
 export async function checkDeviceAllowed(
   kv: KVNamespace,
   deviceHash: string,
@@ -456,8 +465,7 @@ export async function checkDeviceAllowed(
       retryAfter?: number;
     }
 > {
-  const blocked = await kv.get<BlockedDeviceRecord>(`block:${deviceHash}`, 'json');
-  if (blocked && blocked.expiresAt > now) {
+  if (await isDeviceBlocked(kv, deviceHash, now)) {
     return {
       allowed: false,
       status: 403,

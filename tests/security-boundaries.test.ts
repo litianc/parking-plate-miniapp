@@ -115,6 +115,21 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       ctx,
     );
     expect(badRefererRes.status).toBe(403);
+
+    // 1e. POST /api/urge with cross-origin MUST be rejected with 403
+    const evilUrgeRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/urge', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://evil-attacker.example.com',
+        },
+        body: JSON.stringify({ requestId: 'req_test', plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(evilUrgeRes.status).toBe(403);
   });
 
   it('2. 请求体边界防护：拦截非 JSON Content-Type (415)、超大请求体 DoS (413) 与非法 HTTP 方法 (405)', async () => {
@@ -342,6 +357,9 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
         cooldownSeconds: 60,
         noLocDelaySeconds: 25,
         dailyLimit: 12,
+        pushplusChannels: ['wechat'],
+        urgeAfterSeconds: 60,
+        escalationMode: 'voice',
         plateToken: 'tok',
         updatedAt: Date.now(),
       },
@@ -417,6 +435,7 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       'updatedAt',
       'claimedAt',
       'completedAt',
+      'urgedAt',
     ]);
     for (const key of Object.keys(publicDto)) {
       expect(allowedKeys.has(key)).toBe(true);

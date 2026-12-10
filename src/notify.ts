@@ -1,5 +1,12 @@
-import { buildAmapUrl, buildAppleMapsUrl } from './geo';
-import type { CarSettings, Env, MoveRequestRecord, NotifyChannelResult } from './types';
+import { buildAmapUrl, buildAppleMapsUrl, buildBaiduMapsUrl } from './geo';
+import type {
+  CarSettings,
+  Env,
+  MoveRequestRecord,
+  NotifyChannelName,
+  NotifyChannelResult,
+  PushPlusFreeChannel,
+} from './types';
 
 const encoder = new TextEncoder();
 
@@ -77,6 +84,8 @@ export interface NotificationContext {
   request: MoveRequestRecord;
   confirmUrl: string;
   isTest?: boolean;
+  isUrge?: boolean;
+  allowPaidEscalation?: boolean;
 }
 
 function formatBeijingTime(ms: number): string {
@@ -95,9 +104,9 @@ export async function buildFeishuPayload(
   feishuSecret?: string,
   timestampSec = Math.floor(Date.now() / 1000),
 ): Promise<Record<string, unknown>> {
-  const { settings, request, confirmUrl, isTest } = ctx;
-  const titlePrefix = isTest ? '【通道测试】' : '';
-  const headerTemplate = request.scenario === 'urgent' ? 'red' : 'orange';
+  const { settings, request, confirmUrl, isTest, isUrge } = ctx;
+  const titlePrefix = isTest ? '【通道测试】' : isUrge ? '【🔔二次加急】' : '';
+  const headerTemplate = request.scenario === 'urgent' || isUrge ? 'red' : 'orange';
 
   const lines: string[] = [
     `**车辆**：${settings.carTitle}${settings.showPlate && settings.maskedPlate ? `（${settings.maskedPlate}）` : ''}`,
@@ -112,6 +121,9 @@ export async function buildFeishuPayload(
     }`,
   ];
 
+  if (isUrge) {
+    lines.push('**状态提醒**：⏰ 扫码方等待超过阈值仍未接单，已发起二次加急强呼！');
+  }
   if (request.requesterPhone) {
     lines.push(`**对方回拨电话**：${request.requesterPhone}`);
   }
@@ -129,7 +141,13 @@ export async function buildFeishuPayload(
   if (request.location) {
     actions.push({
       tag: 'button',
-      text: { tag: 'plain_text', content: '🗺️ 高德查看现场位置' },
+      text: { tag: 'plain_text', content: '🗺️ 百度地图查看位置' },
+      type: 'default',
+      url: buildBaiduMapsUrl(request.location, settings.carTitle),
+    });
+    actions.push({
+      tag: 'button',
+      text: { tag: 'plain_text', content: '🧭 高德地图查看位置' },
       type: 'default',
       url: buildAmapUrl(request.location, settings.carTitle),
     });
@@ -175,9 +193,10 @@ export function buildPushPlusPayload(
   ctx: NotificationContext,
   token: string,
   topic?: string,
+  channel?: PushPlusFreeChannel,
 ): Record<string, string> {
-  const { settings, request, confirmUrl, isTest } = ctx;
-  const prefix = isTest ? '[测试] ' : '';
+  const { settings, request, confirmUrl, isTest, isUrge } = ctx;
+  const prefix = isTest ? '[测试] ' : isUrge ? '[二次加急] ' : '';
   const title = `${prefix}${request.scenarioLabel} | ${settings.carTitle}`;
 
   const mdLines: string[] = [
@@ -185,9 +204,12 @@ export function buildPushPlusPayload(
     `- **车辆**：${settings.carTitle}${settings.showPlate && settings.maskedPlate ? ` (${settings.maskedPlate})` : ''}`,
     `- **场景**：${request.scenarioLabel}`,
     `- **对方留言**：${request.note || '无附加留言'}`,
-    `- **位置核验**：${request.location ? `已附带现场 GPS 定位` : '未提供定位（已延迟发送）'}`,
+    `- **位置核验**：${request.location ? '已附带现场 GPS 定位' : '未提供定位（已延迟发送）'}`,
   ];
 
+  if (isUrge) {
+    mdLines.push('- **加急状态**：⏰ 对方等待后未见接单，已触发二次加急提醒');
+  }
   if (request.requesterPhone) {
     mdLines.push(`- **对方回拨电话**：[${request.requesterPhone}](tel:${request.requesterPhone})`);
   }
@@ -198,7 +220,7 @@ export function buildPushPlusPayload(
 
   if (request.location) {
     mdLines.push(
-      `🗺️ [高德地图定位](${buildAmapUrl(request.location, settings.carTitle)}) | [Apple 地图](${buildAppleMapsUrl(request.location, settings.carTitle)})`,
+      `🗺️ **[百度地图定位](${buildBaiduMapsUrl(request.location, settings.carTitle)})** | **[高德地图定位](${buildAmapUrl(request.location, settings.carTitle)})** | [Apple 地图](${buildAppleMapsUrl(request.location, settings.carTitle)})`,
     );
   }
 
@@ -212,13 +234,74 @@ export function buildPushPlusPayload(
   if (topic && topic.trim()) {
     payload.topic = topic.trim();
   }
+  if (channel && channel !== 'wechat') {
+    payload.channel = channel;
+  }
 
   return payload;
 }
 
+/**
+ * Strips emojis and unsafe characters for clear phone TTS / SMS delivery.
+ */
+function toPlainTtsText(raw: string): string {
+  return raw.replace(/[^\u4e00-\u9fa5A-Za-z0-9，。、： ]/g, '').trim();
+}
+
+export function buildPushPlusEscalationPayload(
+  ctx: NotificationContext,
+  token: string,
+  channel: 'voice' | 'sms',
+  topic?: string,
+): Record<string, string> {
+  const { settings, request, confirmUrl } = ctx;
+  const plainCar = toPlainTtsText(settings.carTitle) || '理想i8';
+
+  if (channel === 'voice') {
+    // PushPlus voice reads `title` aloud via TTS, so keep it concise (<= 32 chars) and emoji-free
+    const voiceTitle = `${plainCar.slice(0, 8)}加急挪车提醒，扫码方已在车旁等待请查看微信或客户端`.slice(
+      0,
+      32,
+    );
+    const payload: Record<string, string> = {
+      token: token.trim(),
+      title: voiceTitle,
+      content: '请打开微信或管理页查看挪车位置并接单',
+      template: 'txt',
+      channel: 'voice',
+    };
+    if (topic && topic.trim()) {
+      payload.topic = topic.trim();
+    }
+    return payload;
+  }
+
+  const plainScenario = toPlainTtsText(request.scenarioLabel) || '挪车提醒';
+  const plainNote = toPlainTtsText(request.note).slice(0, 40);
+  const smsLines = [
+    `车辆:${plainCar}`,
+    `事由:${plainScenario}`,
+    plainNote ? `留言:${plainNote}` : '',
+    request.requesterPhone ? `对方电话:${request.requesterPhone}` : '',
+    `接单页:${confirmUrl}`,
+  ].filter(Boolean);
+
+  const payload: Record<string, string> = {
+    token: token.trim(),
+    title: `${plainCar.slice(0, 8)}二次加急挪车提醒`,
+    content: smsLines.join(' ').slice(0, 220),
+    template: 'txt',
+    channel: 'sms',
+  };
+  if (topic && topic.trim()) {
+    payload.topic = topic.trim();
+  }
+  return payload;
+}
+
 export function buildBarkPayload(ctx: NotificationContext): Record<string, unknown> {
-  const { settings, request, confirmUrl, isTest } = ctx;
-  const prefix = isTest ? '[测试] ' : '';
+  const { settings, request, confirmUrl, isTest, isUrge } = ctx;
+  const prefix = isTest ? '[测试] ' : isUrge ? '[二次加急] ' : '';
   const bodyParts = [
     request.note || '请尽快查看并确认预计到达时间',
     request.location ? '📍已带定位' : '⏳无定位',
@@ -236,9 +319,10 @@ export function buildBarkPayload(ctx: NotificationContext): Record<string, unkno
 }
 
 export function buildGenericWebhookPayload(ctx: NotificationContext): Record<string, unknown> {
-  const { settings, request, confirmUrl, isTest } = ctx;
+  const { settings, request, confirmUrl, isTest, isUrge } = ctx;
   return {
-    event: isTest ? 'test_notification' : 'move_car_request',
+    event: isTest ? 'test_notification' : isUrge ? 'move_car_urge' : 'move_car_request',
+    isUrge: Boolean(isUrge),
     carTitle: settings.carTitle,
     maskedPlate: settings.showPlate ? settings.maskedPlate : undefined,
     requestId: request.id,
@@ -249,6 +333,7 @@ export function buildGenericWebhookPayload(ctx: NotificationContext): Record<str
     hasLocation: request.hasLocation,
     location: request.location,
     confirmUrl,
+    baiduMapsUrl: request.location ? buildBaiduMapsUrl(request.location, settings.carTitle) : undefined,
     amapUrl: request.location ? buildAmapUrl(request.location, settings.carTitle) : undefined,
     createdAt: request.createdAt,
   };
@@ -300,7 +385,7 @@ export async function dispatchNotifications(
   ctx: NotificationContext,
 ): Promise<NotifyChannelResult[]> {
   const jobs: Array<{
-    channel: NotifyChannelResult['channel'];
+    channel: NotifyChannelName;
     promise: Promise<{ ok: boolean; detail: string }>;
   }> = [];
 
@@ -315,11 +400,43 @@ export async function dispatchNotifications(
   }
 
   if (env.PUSHPLUS_TOKEN && env.PUSHPLUS_TOKEN.trim()) {
-    const payload = buildPushPlusPayload(ctx, env.PUSHPLUS_TOKEN, env.PUSHPLUS_TOPIC);
-    jobs.push({
-      channel: 'pushplus',
-      promise: postJson('https://www.pushplus.plus/send', payload),
-    });
+    const token = env.PUSHPLUS_TOKEN.trim();
+    const topic = env.PUSHPLUS_TOPIC;
+    const rawChannels: PushPlusFreeChannel[] = ctx.settings.pushplusChannels?.length
+      ? ctx.settings.pushplusChannels
+      : ['wechat'];
+    const channels = Array.from(new Set<PushPlusFreeChannel>(rawChannels));
+
+    for (const ch of channels) {
+      const label: NotifyChannelName = ch === 'wechat' ? 'pushplus' : (`pushplus:${ch}` as NotifyChannelName);
+      const payload = buildPushPlusPayload(ctx, token, topic, ch);
+      jobs.push({
+        channel: label,
+        promise: postJson('https://www.pushplus.plus/send', payload),
+      });
+    }
+
+    if (ctx.isUrge && ctx.allowPaidEscalation !== false) {
+      const escMode = ctx.settings.escalationMode ?? 'voice';
+      if (escMode === 'voice' || escMode === 'sms_and_voice') {
+        jobs.push({
+          channel: 'pushplus:voice',
+          promise: postJson(
+            'https://www.pushplus.plus/send',
+            buildPushPlusEscalationPayload(ctx, token, 'voice', topic),
+          ),
+        });
+      }
+      if (escMode === 'sms' || escMode === 'sms_and_voice') {
+        jobs.push({
+          channel: 'pushplus:sms',
+          promise: postJson(
+            'https://www.pushplus.plus/send',
+            buildPushPlusEscalationPayload(ctx, token, 'sms', topic),
+          ),
+        });
+      }
+    }
   }
 
   if (env.BARK_URL && env.BARK_URL.trim()) {

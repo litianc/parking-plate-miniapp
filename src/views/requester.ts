@@ -244,6 +244,8 @@ textarea{resize:none;height:74px;margin-top:12px}
       <div class="state-sub" id="stateSub">系统已同步推送至车主及家人随身设备，页面将自动刷新进度。</div>
       <div class="reply-box" id="replyBox"></div>
     </div>
+    <button type="button" id="urgeBtn" class="btn-main" style="display:none"></button>
+    <div id="urgeHint" class="alert"></div>
     <button type="button" id="backFormBtn" class="btn-ghost">返回重新留言</button>
   </section>
 
@@ -254,11 +256,16 @@ textarea{resize:none;height:74px;margin-top:12px}
 (function(){
   var PLATE_TOKEN = ${safePlateTokenJson};
   var NO_LOC_DELAY = ${Number(settings.noLocDelaySeconds) || 0};
+  var URGE_AFTER_SEC = ${Number(settings.urgeAfterSeconds) || 60};
   var delayTicket = ${safeDelayTicketJson};
   var pageStartMs = Date.now();
   var selectedScenario = 'blocked';
   var delayTimer = null;
   var pollTimer = null;
+  var urgeTicker = null;
+  var currentRequestId = '';
+  var latestItem = null;
+  var urgeBusy = false;
   var storageKey = 'i8_req_' + PLATE_TOKEN;
 
   var pills = document.querySelectorAll('#scenarioGroup .pill');
@@ -274,6 +281,8 @@ textarea{resize:none;height:74px;margin-top:12px}
   var stateSub = document.getElementById('stateSub');
   var replyBox = document.getElementById('replyBox');
   var pollBadge = document.getElementById('pollBadge');
+  var urgeBtn = document.getElementById('urgeBtn');
+  var urgeHint = document.getElementById('urgeHint');
   var backFormBtn = document.getElementById('backFormBtn');
 
   for (var i = 0; i < pills.length; i++) {
@@ -420,7 +429,63 @@ textarea{resize:none;height:74px;margin-top:12px}
     }
   });
 
+  function showUrgeHint(msg, kind) {
+    if (!msg) { urgeHint.className = 'alert'; urgeHint.textContent = ''; return; }
+    urgeHint.className = 'alert ' + (kind || 'info');
+    urgeHint.textContent = msg;
+  }
+
+  function updateUrgeUi() {
+    if (!latestItem || latestItem.status !== 'pending') {
+      urgeBtn.style.display = 'none';
+      showUrgeHint('', '');
+      if (urgeTicker) { clearInterval(urgeTicker); urgeTicker = null; }
+      return;
+    }
+    if (latestItem.urgedAt) {
+      urgeBtn.style.display = 'none';
+      showUrgeHint('✅ 已为您发起二次加急强呼（含电话/强提醒通道），请稍候车主赶来', 'info');
+      return;
+    }
+    var remain = Math.max(0, URGE_AFTER_SEC - Math.floor((Date.now() - latestItem.createdAt) / 1000));
+    urgeBtn.style.display = 'block';
+    if (remain > 0) {
+      urgeBtn.disabled = true;
+      urgeBtn.textContent = '⏳ 如未接单，' + remain + ' 秒后可发起二次加急强呼';
+    } else if (!urgeBusy) {
+      urgeBtn.disabled = false;
+      urgeBtn.textContent = '🔔 车主暂未看到？点此发起二次加急强提醒';
+    }
+  }
+
+  urgeBtn.addEventListener('click', async function() {
+    if (!currentRequestId || urgeBusy) return;
+    urgeBusy = true;
+    urgeBtn.disabled = true;
+    urgeBtn.textContent = '正在发起二次加急强呼...';
+    showUrgeHint('', '');
+    try {
+      var res = await fetch('/api/urge', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId: currentRequestId, plateToken: PLATE_TOKEN })
+      });
+      var data = await res.json();
+      if (!res.ok || !data.ok) {
+        showUrgeHint((data && data.message) || '加急失败，请稍后重试', res.status === 425 ? 'info' : 'err');
+      } else if (data.request) {
+        renderStatusData(data.request);
+      }
+    } catch (e) {
+      showUrgeHint('网络异常，请检查信号后重试', 'err');
+    } finally {
+      urgeBusy = false;
+      updateUrgeUi();
+    }
+  });
+
   function renderStatusData(item) {
+    latestItem = item;
     replyBox.style.display = 'none';
     if (item.status === 'pending') {
       stateTitle.textContent = '✅ 已推送强提醒，等待车主确认...';
@@ -450,6 +515,7 @@ textarea{resize:none;height:74px;margin-top:12px}
       pollBadge.textContent = '已结束';
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     }
+    updateUrgeUi();
   }
 
   async function pollOnce(reqId) {
@@ -464,15 +530,23 @@ textarea{resize:none;height:74px;margin-top:12px}
   }
 
   function enterStatusView(reqId) {
+    currentRequestId = reqId;
     formCard.style.display = 'none';
     statusCard.classList.add('show');
     if (pollTimer) clearInterval(pollTimer);
+    if (urgeTicker) clearInterval(urgeTicker);
     pollOnce(reqId);
     pollTimer = setInterval(function() { pollOnce(reqId); }, 3000);
+    urgeTicker = setInterval(updateUrgeUi, 1000);
   }
 
   backFormBtn.addEventListener('click', function() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (urgeTicker) { clearInterval(urgeTicker); urgeTicker = null; }
+    currentRequestId = '';
+    latestItem = null;
+    urgeBtn.style.display = 'none';
+    showUrgeHint('', '');
     try { sessionStorage.removeItem(storageKey); } catch (e) {}
     statusCard.classList.remove('show');
     formCard.style.display = 'block';

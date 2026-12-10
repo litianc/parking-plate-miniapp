@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildAmapUrl, buildGeoPoint, wgs84ToGcj02 } from '../src/geo';
+import { buildAmapUrl, buildBaiduMapsUrl, buildGeoPoint, gcj02ToBd09, wgs84ToGcj02 } from '../src/geo';
 import worker from '../src/index';
 import {
   buildFeishuPayload,
   buildFeishuSign,
+  buildPushPlusEscalationPayload,
   buildPushPlusPayload,
   dispatchNotifications,
 } from '../src/notify';
 import { generateQrMatrix, renderQrSvg } from '../src/qrcode';
+import { MAX_DAILY_PAID_ESCALATIONS } from '../src/store';
 import type { MoveRequestRecord } from '../src/types';
 import { createExecutionContext, createTestEnv } from './helpers';
 
@@ -129,15 +131,29 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(chaoyang).toBeDefined();
     expect(chaoyang!.gcjLat).toBeCloseTo(39.9233, 3);
     expect(chaoyang!.gcjLng).toBeCloseTo(116.4497, 3);
+    expect(chaoyang!.bdLat).toBeCloseTo(chaoyang!.gcjLat + 0.006, 2);
+    expect(chaoyang!.bdLng).toBeCloseTo(chaoyang!.gcjLng + 0.0065, 2);
     expect(chaoyang!.accuracy).toBe(12);
+
+    const bd = gcj02ToBd09(chaoyang!.gcjLat, chaoyang!.gcjLng);
+    expect(bd.bdLat).toBe(chaoyang!.bdLat);
+    expect(bd.bdLng).toBe(chaoyang!.bdLng);
 
     const amap = buildAmapUrl(chaoyang!, '理想 i8');
     expect(amap).toContain(`${chaoyang!.gcjLng},${chaoyang!.gcjLat}`);
     expect(amap).toContain('coordinate=gaode');
 
+    const baidu = buildBaiduMapsUrl(chaoyang!, '理想 i8');
+    expect(baidu).toContain('api.map.baidu.com/marker');
+    expect(baidu).toContain(`location=${chaoyang!.bdLat},${chaoyang!.bdLng}`);
+    expect(baidu).toContain('coord_type=bd09ll');
+
     const overseas = wgs84ToGcj02(37.7749, -122.4194);
     expect(overseas.gcjLat).toBe(37.7749);
     expect(overseas.gcjLng).toBe(-122.4194);
+    const overseasBd = gcj02ToBd09(37.7749, -122.4194);
+    expect(overseasBd.bdLat).toBe(37.7749);
+    expect(overseasBd.bdLng).toBe(-122.4194);
   });
 
   it('4. Enforces no-location delay, 60s cooldown, daily limit, 30-day blocklist, and admin unblock', async () => {
@@ -387,6 +403,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(ownerPage.status).toBe(200);
     const ownerHtml = await ownerPage.text();
     expect(ownerHtml).toContain('tel:13912345678');
+    expect(ownerHtml).toContain('api.map.baidu.com/marker');
     expect(ownerHtml).toContain('uri.amap.com/marker');
 
     const ownerClaimRes = await worker.fetch(
@@ -484,6 +501,9 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
       cooldownSeconds: 60,
       noLocDelaySeconds: 25,
       dailyLimit: 12,
+      pushplusChannels: ['wechat' as const],
+      urgeAfterSeconds: 60,
+      escalationMode: 'voice' as const,
       plateToken: 'i8_tok_123',
       updatedAt: Date.now(),
     };
@@ -515,6 +535,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(feishuPayload.sign).toBe(expectedSign);
     expect(JSON.stringify(feishuPayload)).toContain(confirmUrl);
     expect(JSON.stringify(feishuPayload)).toContain('13600001111');
+    expect(JSON.stringify(feishuPayload)).toContain('api.map.baidu.com/marker');
 
     const pushPlusPayload = buildPushPlusPayload(
       { settings: sampleSettings, request: sampleReq, confirmUrl },
@@ -525,6 +546,25 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(pushPlusPayload.topic).toBe('i8-family-topic');
     expect(pushPlusPayload.template).toBe('markdown');
     expect(pushPlusPayload.content).toContain(confirmUrl);
+    expect(pushPlusPayload.content).toContain('api.map.baidu.com/marker');
+
+    const voicePayload = buildPushPlusEscalationPayload(
+      { settings: sampleSettings, request: sampleReq, confirmUrl, isUrge: true },
+      'pp-token-1',
+      'voice',
+    );
+    expect(voicePayload.channel).toBe('voice');
+    expect(voicePayload.template).toBe('txt');
+    expect(voicePayload.title!.length).toBeLessThanOrEqual(32);
+    expect(voicePayload.title).not.toMatch(/[\u{1F300}-\u{1FAFF}]/u);
+
+    const smsPayload = buildPushPlusEscalationPayload(
+      { settings: sampleSettings, request: sampleReq, confirmUrl, isUrge: true },
+      'pp-token-1',
+      'sms',
+    );
+    expect(smsPayload.channel).toBe('sms');
+    expect(smsPayload.content).toContain(confirmUrl);
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const u = input instanceof Request ? input.url : input instanceof URL ? input.toString() : input;
@@ -682,5 +722,242 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(newScanHtml).toContain('理想 i8 · 望京临时停靠');
     expect(newScanHtml).toContain('临时停靠，很快回');
     expect(newScanHtml).not.toContain('京A·Q***8');
+  });
+
+  it('9. PushPlus multi-channel + 60s escalation (/api/urge) + daily paid circuit breaker', async () => {
+    const { env } = createTestEnv({ FEISHU_WEBHOOK_URL: '' });
+    const ctx = createExecutionContext();
+
+    // Capture all outgoing PushPlus requests
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.body && typeof init.body === 'string') {
+          sentPayloads.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
+        return new Response(JSON.stringify({ code: 200, msg: 'ok' }), { status: 200 });
+      }),
+    );
+
+    // Login as admin & configure PushPlus multi-channel ['wechat', 'app'] + voice escalation
+    const loginRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: env.ADMIN_PASSWORD }),
+      }),
+      env,
+      ctx,
+    );
+    const adminCookie = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+
+    const cfgRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/settings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({
+          pushplusChannels: ['wechat', 'app'],
+          urgeAfterSeconds: 60,
+          escalationMode: 'voice',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(cfgRes.status).toBe(200);
+
+    // First scan sends free channels only (wechat + app), NOT voice
+    const createRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.88.1',
+          'user-agent': 'UrgeTester-1',
+        },
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          note: '挡住出口准备离开',
+          lat: 39.9087,
+          lng: 116.3975,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(createRes.status).toBe(200);
+    const { requestId } = await createRes.json<{ requestId: string }>();
+    expect(sentPayloads).toHaveLength(2);
+    expect(sentPayloads.some((p) => p.channel === undefined)).toBe(true); // default wechat
+    expect(sentPayloads.some((p) => p.channel === 'app')).toBe(true);
+    expect(sentPayloads.some((p) => p.channel === 'voice')).toBe(false);
+
+    // Urge before 60s -> 425 URGE_TOO_EARLY
+    vi.advanceTimersByTime(30 * 1000);
+    const earlyUrge = await worker.fetch(
+      new Request('https://car.litianc.cn/api/urge', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.88.1',
+          'user-agent': 'UrgeTester-1',
+        },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(earlyUrge.status).toBe(425);
+    const earlyJson = await earlyUrge.json<{ code: string; waitSeconds: number }>();
+    expect(earlyJson.code).toBe('URGE_TOO_EARLY');
+
+    // Advance past 60s -> 200 triggers free channels + PushPlus voice
+    vi.advanceTimersByTime(31 * 1000);
+    sentPayloads.length = 0;
+    const urgeRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/urge', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.88.1',
+          'user-agent': 'UrgeTester-1',
+        },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(urgeRes.status).toBe(200);
+    const urgeJson = await urgeRes.json<{
+      ok: boolean;
+      paidEscalationTriggered: boolean;
+      request: { urgedAt?: number };
+    }>();
+    expect(urgeJson.ok).toBe(true);
+    expect(urgeJson.paidEscalationTriggered).toBe(true);
+    expect(urgeJson.request.urgedAt).toBeTypeOf('number');
+    expect(sentPayloads).toHaveLength(3);
+    expect(sentPayloads.some((p) => p.channel === 'voice')).toBe(true);
+
+    // Second urge on same request -> 429 ALREADY_URGED
+    const dupUrge = await worker.fetch(
+      new Request('https://car.litianc.cn/api/urge', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.88.1',
+          'user-agent': 'UrgeTester-1',
+        },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(dupUrge.status).toBe(429);
+    const dupJson = await dupUrge.json<{ code: string }>();
+    expect(dupJson.code).toBe('ALREADY_URGED');
+
+    // Already claimed request -> 409 ALREADY_HANDLED
+    const createRes2 = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.88.2',
+          'user-agent': 'UrgeTester-2',
+        },
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          lat: 39.9087,
+          lng: 116.3975,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    const { requestId: req2Id } = await createRes2.json<{ requestId: string }>();
+    const stored2 = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${req2Id}`, 'json'))!;
+    await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId: req2Id,
+          token: stored2.confirmToken,
+          action: 'claim',
+          claimedBy: '车主',
+          eta: '马上到',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    vi.advanceTimersByTime(65 * 1000);
+    const claimedUrge = await worker.fetch(
+      new Request('https://car.litianc.cn/api/urge', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.88.2',
+          'user-agent': 'UrgeTester-2',
+        },
+        body: JSON.stringify({ requestId: req2Id, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(claimedUrge.status).toBe(409);
+
+    // Exhaust remaining paid escalation quota (already used 1 out of MAX_DAILY_PAID_ESCALATIONS=8)
+    for (let i = 2; i <= MAX_DAILY_PAID_ESCALATIONS + 1; i++) {
+      const r = await worker.fetch(
+        new Request('https://car.litianc.cn/api/notify', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'cf-connecting-ip': `114.247.99.${i}`,
+            'user-agent': `QuotaBot-${i}`,
+          },
+          body: JSON.stringify({
+            plateToken: env.DEFAULT_PLATE_TOKEN,
+            scenario: 'blocked',
+            lat: 39.91,
+            lng: 116.4,
+          }),
+        }),
+        env,
+        ctx,
+      );
+      const { requestId: rid } = await r.json<{ requestId: string }>();
+      vi.advanceTimersByTime(65 * 1000);
+      sentPayloads.length = 0;
+      const u = await worker.fetch(
+        new Request('https://car.litianc.cn/api/urge', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'cf-connecting-ip': `114.247.99.${i}`,
+            'user-agent': `QuotaBot-${i}`,
+          },
+          body: JSON.stringify({ requestId: rid, plateToken: env.DEFAULT_PLATE_TOKEN }),
+        }),
+        env,
+        ctx,
+      );
+      expect(u.status).toBe(200);
+      const uJson = await u.json<{ paidEscalationTriggered: boolean }>();
+      if (i <= MAX_DAILY_PAID_ESCALATIONS) {
+        expect(uJson.paidEscalationTriggered).toBe(true);
+        expect(sentPayloads.some((p) => p.channel === 'voice')).toBe(true);
+      } else {
+        // 9th escalation gracefully degrades to free channels only
+        expect(uJson.paidEscalationTriggered).toBe(false);
+        expect(sentPayloads.some((p) => p.channel === 'voice')).toBe(false);
+        expect(sentPayloads.some((p) => p.channel === 'app')).toBe(true);
+      }
+    }
   });
 });

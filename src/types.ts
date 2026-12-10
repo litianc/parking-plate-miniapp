@@ -21,6 +21,25 @@ export type ResponderRole = '车主' | '家人';
 
 export type PlateStyle = 'obsidian' | 'glacier' | 'family';
 
+export type PushPlusFreeChannel = 'wechat' | 'app' | 'cmcc' | 'cp' | 'extension';
+
+export type PushPlusEscalationMode = 'voice' | 'sms' | 'sms_and_voice' | 'free_only';
+
+export const PUSHPLUS_FREE_CHANNELS: readonly PushPlusFreeChannel[] = [
+  'wechat',
+  'app',
+  'cmcc',
+  'cp',
+  'extension',
+];
+
+export const PUSHPLUS_ESCALATION_MODES: readonly PushPlusEscalationMode[] = [
+  'voice',
+  'sms',
+  'sms_and_voice',
+  'free_only',
+];
+
 export interface CarSettings {
   carTitle: string;
   maskedPlate: string;
@@ -30,6 +49,9 @@ export interface CarSettings {
   cooldownSeconds: number;
   noLocDelaySeconds: number;
   dailyLimit: number;
+  pushplusChannels: PushPlusFreeChannel[];
+  urgeAfterSeconds: number;
+  escalationMode: PushPlusEscalationMode;
   plateToken: string;
   updatedAt: number;
 }
@@ -39,11 +61,25 @@ export interface GeoPoint {
   wgsLng: number;
   gcjLat: number;
   gcjLng: number;
+  bdLat?: number;
+  bdLng?: number;
   accuracy?: number;
 }
 
+export type NotifyChannelName =
+  | 'feishu'
+  | 'pushplus'
+  | 'pushplus:app'
+  | 'pushplus:cmcc'
+  | 'pushplus:cp'
+  | 'pushplus:extension'
+  | 'pushplus:sms'
+  | 'pushplus:voice'
+  | 'bark'
+  | 'webhook';
+
 export interface NotifyChannelResult {
-  channel: 'feishu' | 'pushplus' | 'bark' | 'webhook';
+  channel: NotifyChannelName;
   ok: boolean;
   detail: string;
 }
@@ -67,6 +103,8 @@ export interface MoveRequestRecord {
   updatedAt: number;
   claimedAt?: number;
   completedAt?: number;
+  urgedAt?: number;
+  urgeCount?: number;
   notifyResults?: NotifyChannelResult[];
 }
 
@@ -82,6 +120,7 @@ export interface PublicRequestStatus {
   updatedAt: number;
   claimedAt?: number;
   completedAt?: number;
+  urgedAt?: number;
 }
 
 export interface BlockedDeviceRecord {

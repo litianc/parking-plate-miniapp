@@ -109,6 +109,7 @@ export interface MoveRequestRecord {
   urgedAt?: number;
   urgeCount?: number;
   contactSharedByOwner?: boolean;
+  sharedContactOverride?: string;
   fallbackUnlockedAt?: number;
   notifyResults?: NotifyChannelResult[];
 }

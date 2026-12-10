@@ -229,10 +229,10 @@ export function toPublicRequestStatus(
     fallbackAfterUrgeSeconds?: number;
   },
 ): PublicRequestStatus {
+  const hasShareableContact =
+    Boolean(options?.contactConfigured) || Boolean(record.sharedContactOverride?.trim());
   const contactShared =
-    Boolean(record.contactSharedByOwner) &&
-    Boolean(options?.contactConfigured) &&
-    record.status === 'claimed';
+    Boolean(record.contactSharedByOwner) && hasShareableContact && record.status === 'claimed';
   const fallbackUnlockAt =
     options?.fallbackAvailable && record.status === 'pending' && typeof record.urgedAt === 'number'
       ? record.urgedAt + (options.fallbackAfterUrgeSeconds ?? 60) * 1000

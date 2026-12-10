@@ -28,7 +28,7 @@ export function renderOwnerConfirmPage(
     claimedBy: record.claimedBy || '',
     eta: record.eta || '约 3 分钟',
     ownerReply: record.ownerReply || '',
-    contactShared: Boolean(record.contactSharedByOwner && contactMasked),
+    contactShared: Boolean(record.contactSharedByOwner && (contactMasked || record.sharedContactOverride)),
     deviceHash: record.deviceHash,
   });
 
@@ -90,7 +90,7 @@ h1{margin:8px 0 4px;font-size:20px}
 }
 .chip.active{border-color:var(--emerald);background:rgba(16,185,129,.18);color:#a7f3d0}
 .quick-chip{font-weight:400;font-size:12.5px;padding:6px 10px}
-input[type="text"]{
+input[type="text"],input[type="tel"]{
   width:100%;margin-top:9px;padding:10px 12px;border-radius:11px;
   border:1px solid var(--line);background:var(--card2);color:var(--txt);font:inherit;font-size:14px;
 }
@@ -111,13 +111,17 @@ input[type="text"]{
   background:rgba(16,185,129,.15);border:1px solid rgba(16,185,129,.35);color:#d1fae5;
 }
 .toast.show{display:block}
+.share-box{
+  margin-top:12px;padding:11px 12px;border-radius:12px;
+  background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.28);
+}
 .share-row{
-  display:flex;align-items:flex-start;gap:10px;margin-top:12px;padding:11px 12px;border-radius:12px;
-  background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.28);cursor:pointer;
+  display:flex;align-items:flex-start;gap:10px;cursor:pointer;
 }
 .share-row input{margin-top:3px;width:18px;height:18px;accent-color:#10b981;flex:0 0 auto}
 .share-title{font-size:13.5px;font-weight:600;color:#d1fae5}
 .share-sub{font-size:11.5px;color:var(--sub);margin-top:2px}
+.share-extra{margin-top:8px}
 </style>
 </head>
 <body>
@@ -187,17 +191,30 @@ input[type="text"]{
     </div>
     <input type="text" id="replyInput" maxlength="120" value="${escapeHtml(record.ownerReply || '收到提醒，马上下来处理，抱歉给您添麻烦了！')}" placeholder="输入给扫码方的实时回复...">
 
-    ${
-      contactMasked
-        ? `<label class="share-row">
-            <input type="checkbox" id="shareContactChk"${record.contactSharedByOwner ? ' checked' : ''}>
-            <div>
-              <div class="share-title">📞 同时向对方开放我的联系电话（${escapeHtml(contactMasked)}）</div>
-              <div class="share-sub">勾选后对方页面立即显示一键拨号按钮，方便急事直接联系；标记挪车完成后自动失效</div>
-            </div>
-          </label>`
-        : '<div style="margin-top:10px;font-size:12px;color:var(--sub)">提示：尚未配置 FALLBACK_OWNER_CONTACT Secret，暂无法向对方开放直拨电话。</div>'
-    }
+    <div class="share-box">
+      <label class="share-row">
+        <input type="checkbox" id="shareContactChk"${record.contactSharedByOwner ? ' checked' : ''}>
+        <div>
+          <div class="share-title">📞 同时向对方开放联系电话${contactMasked ? `（默认 ${escapeHtml(contactMasked)}）` : ''}</div>
+          <div class="share-sub">${
+            contactMasked
+              ? '勾选后对方页面立即显示拨号按钮；留空即使用默认号，也可临时改填家人/其他手机号'
+              : '勾选后可在下方填写本次临时开放给对方的手机号（标记完成后自动收回）'
+          }</div>
+        </div>
+      </label>
+      <div class="share-extra" id="shareExtraBox" style="display:${
+        record.contactSharedByOwner || !contactMasked ? 'block' : 'none'
+      }">
+        <input type="tel" inputmode="tel" id="customContactInput" maxlength="20" value="${escapeHtml(
+          record.sharedContactOverride || '',
+        )}" placeholder="${
+          contactMasked
+            ? `留空使用默认号（${escapeHtml(contactMasked)}），或输入家人/临时手机号`
+            : '输入本次临时开放给对方的手机号'
+        }">
+      </div>
+    </div>
 
     <button type="button" id="claimBtn" class="btn-claim">🚀 确认接单并同步给对方</button>
     <div id="toastBox" class="toast"></div>
@@ -226,10 +243,34 @@ input[type="text"]{
   var bannerSub = document.getElementById('bannerSub');
   var replyInput = document.getElementById('replyInput');
   var shareChk = document.getElementById('shareContactChk');
+  var shareExtraBox = document.getElementById('shareExtraBox');
+  var customContactInput = document.getElementById('customContactInput');
   var toastBox = document.getElementById('toastBox');
 
+  function syncShareExtra() {
+    if (!shareExtraBox || !shareChk) return;
+    shareExtraBox.style.display = shareChk.checked ? 'block' : 'none';
+  }
+  if (shareChk) {
+    shareChk.addEventListener('change', syncShareExtra);
+  }
+  if (customContactInput) {
+    customContactInput.addEventListener('input', function() {
+      if (this.value.trim() && shareChk && !shareChk.checked) {
+        shareChk.checked = true;
+        syncShareExtra();
+      }
+    });
+  }
+
   function syncBanner() {
-    if (shareChk) shareChk.checked = Boolean(state.contactShared);
+    if (shareChk) {
+      shareChk.checked = Boolean(state.contactShared);
+      syncShareExtra();
+    }
+    if ((state.status === 'completed' || state.status === 'wrong_car') && customContactInput) {
+      customContactInput.value = '';
+    }
     if (state.status === 'claimed') {
       claimBanner.style.display = 'block';
       claimBanner.className = 'banner warn';
@@ -304,12 +345,19 @@ input[type="text"]{
   }
 
   document.getElementById('claimBtn').addEventListener('click', function() {
+    var share = Boolean(shareChk && shareChk.checked);
+    var customPhone = (share && customContactInput) ? customContactInput.value.trim() : '';
+    if (customPhone && !/^[0-9+\\-\\s]{6,20}$/.test(customPhone)) {
+      alert('临时联系电话格式无效，请检查或留空使用默认号码');
+      return;
+    }
     sendOwnerAction({
       action: 'claim',
       claimedBy: responder,
       eta: eta,
       ownerReply: replyInput.value.trim(),
-      shareContact: Boolean(shareChk && shareChk.checked)
+      shareContact: share,
+      shareContactPhone: customPhone
     });
   });
 

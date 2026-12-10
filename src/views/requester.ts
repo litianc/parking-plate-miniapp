@@ -212,7 +212,7 @@ var NO_LOC_DELAY = ${Number(settings.noLocDelaySeconds) || 0};
 var URGE_AFTER_SEC = ${Number(settings.urgeAfterSeconds) || 30};
 var FALLBACK_AFTER_URGE_SEC = ${Number(settings.fallbackAfterUrgeSeconds) || 60};
 var FALLBACK_ENABLED = ${fallbackEnabled ? 'true' : 'false'};
-var dt=${safeDelayTicketJson},ps=Date.now(),sc='blocked',dTm=null,pTm=null,uTk=null,cid='',cur=null,uBsy=false,up='',shownPhone='',fbF=false,fbErr=false,cGeo=null,gSt='idle',gPr=null,sentGeo=false,sk='i8_req_'+PT,IDLE='🔔 一键通知车主挪车';
+var dt=${safeDelayTicketJson},ps=Date.now(),sc='blocked',dTm=null,pTm=null,uTk=null,cid='',cur=null,uBsy=false,up='',fbVer=0,shownPhone='',fbF=false,fbErr=false,cGeo=null,gSt='idle',gPr=null,sentGeo=false,sk='i8_req_'+PT,IDLE='🔔 一键通知车主挪车';
 var $=function(i){return document.getElementById(i)};
 var pills=document.querySelectorAll('#scenarioGroup .pill'),ni=$('noteInput'),pi=$('phoneInput'),lt=$('locToggle'),ld=$('locDesc'),sb=$('submitBtn'),cdb=$('cancelDelayBtn'),ab=$('alertBox'),fc=$('formCard'),stc=$('statusCard'),stt=$('stateTitle'),sts=$('stateSub'),sbx=$('stepBox'),s1=$('st1'),s2=$('st2'),s3=$('st3'),rb=$('replyBox'),pb=$('pollBadge'),ub=$('urgeBtn'),cc=$('contactCard'),cLbl=$('contactLbl'),cNum=$('contactNum'),ftb=$('fallbackTelBtn'),cpb=$('copyPhoneBtn'),uh=$('urgeHint'),bfb=$('backFormBtn');
 function showCC(phone,lbl){
@@ -326,7 +326,7 @@ if(!cid||fbF||up)return;fbF=true;fbErr=false;
 try{
 var res=await fetch('/api/fallback-contact',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:cid,plateToken:PT})});
 var data=await res.json();
-if(res.ok&&data&&data.ok&&data.contactPhone){up=data.contactPhone;fbErr=false;updUrge();return}
+if(res.ok&&data&&data.ok&&data.contactPhone){up=data.contactPhone;fbVer=cur?cur.updatedAt:0;fbErr=false;updUrge();return}
 fbErr=true;ub.style.display='block';ub.disabled=false;ub.textContent='☎️ 点击获取车主应急联系电话';
 if(data&&data.message)setAl(uh,data.message,res.status===425?'info':'err');
 }catch(e){fbErr=true;ub.style.display='block';ub.disabled=false;ub.textContent='☎️ 点击获取车主应急联系电话';setAl(uh,'网络异常，请点击按钮重试获取应急电话','err')}finally{fbF=false}
@@ -334,12 +334,13 @@ if(data&&data.message)setAl(uh,data.message,res.status===425?'info':'err');
 function updUrge(){
 if(cur&&cur.status==='claimed'&&cur.contactShared){
 sbx.style.display='none';
+if(up&&fbVer&&cur.updatedAt!==fbVer){up='';fbVer=0}
 if(up){ub.style.display='none';showCC(up,'📞 车主已提供联系电话（可长按选中或一键呼叫）');setAl(uh,'车主已接单并主动向您开放直拨电话，如情况紧急可直接联系','info')}
 else if(fbErr){hideCC();ub.style.display='block';ub.disabled=false;ub.textContent='☎️ 点击获取车主联系电话'}
 else if(!fbF){ub.style.display='none';hideCC();fetchFb()}
 return;
 }
-if(!cur||cur.status!=='pending'){sbx.style.display='none';ub.style.display='none';hideCC();up='';fbErr=false;setAl(uh,'','');if(uTk){clearInterval(uTk);uTk=null}return}
+if(!cur||cur.status!=='pending'){sbx.style.display='none';ub.style.display='none';hideCC();up='';fbVer=0;fbErr=false;setAl(uh,'','');if(uTk){clearInterval(uTk);uTk=null}return}
 sbx.style.display='grid';
 setSt(s1,'done','✅ 第 1 步：已于 '+fClk(cur.createdAt)+' 推送车主随身设备（通常 30 秒内接单）');
 var hasFb=Boolean(cur.fallbackUnlockAt)||FALLBACK_ENABLED;
@@ -383,7 +384,7 @@ updUrge();
 }
 async function pollOnce(id){try{var r=await fetch('/api/status/'+encodeURIComponent(id));if(!r.ok)return;var d=await r.json();if(d&&d.ok&&d.request)renderSt(d.request)}catch(e){}}
 function enterSt(id){cid=id;fbErr=false;fc.style.display='none';stc.classList.add('show');if(pTm)clearInterval(pTm);if(uTk)clearInterval(uTk);pollOnce(id);pTm=setInterval(function(){pollOnce(id)},3000);uTk=setInterval(updUrge,1000)}
-bfb.addEventListener('click',function(){if(pTm){clearInterval(pTm);pTm=null}if(uTk){clearInterval(uTk);uTk=null}cid='';cur=null;up='';fbF=false;fbErr=false;sentGeo=false;ub.style.display='none';hideCC();setAl(uh,'','');try{sessionStorage.removeItem(sk)}catch(e){}stc.classList.remove('show');fc.style.display='block'});
+bfb.addEventListener('click',function(){if(pTm){clearInterval(pTm);pTm=null}if(uTk){clearInterval(uTk);uTk=null}cid='';cur=null;up='';fbVer=0;fbF=false;fbErr=false;sentGeo=false;ub.style.display='none';hideCC();setAl(uh,'','');try{sessionStorage.removeItem(sk)}catch(e){}stc.classList.remove('show');fc.style.display='block'});
 try{var sId=sessionStorage.getItem(sk);if(sId){enterSt(sId)}else if(lt.checked){acquireGeo(false)}}catch(e){if(lt.checked)acquireGeo(false)}
 })();</script>
 </body>

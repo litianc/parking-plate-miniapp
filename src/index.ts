@@ -612,22 +612,22 @@ export default {
           );
         }
 
-        const fallbackContact = env.FALLBACK_OWNER_CONTACT?.trim() || '';
-        if (!fallbackContact) {
-          return jsonResponse(
-            request.url,
-            { ok: false, code: 'FALLBACK_DISABLED', message: '车主暂未配置应急联系电话' },
-            403,
-          );
-        }
-
         const record = await getRequestRecord(env.MOVE_CAR_KV, requestId);
         if (!record) {
           return jsonResponse(request.url, { ok: false, message: '请求记录不存在或已过期' }, 404);
         }
 
+        const fallbackContact = env.FALLBACK_OWNER_CONTACT?.trim() || '';
         const now = Date.now();
         if (record.status === 'claimed' && record.contactSharedByOwner === true) {
+          const activeContact = record.sharedContactOverride?.trim() || fallbackContact;
+          if (!activeContact) {
+            return jsonResponse(
+              request.url,
+              { ok: false, code: 'FALLBACK_DISABLED', message: '车主暂未配置应急联系电话' },
+              403,
+            );
+          }
           if (!record.fallbackUnlockedAt) {
             record.fallbackUnlockedAt = now;
             record.updatedAt = now;
@@ -635,14 +635,14 @@ export default {
           }
           return jsonResponse(request.url, {
             ok: true,
-            contactPhone: fallbackContact,
+            contactPhone: activeContact,
             sharedByOwner: true,
             unlockedAt: record.fallbackUnlockedAt,
             request: publicStatusFor(env, settings, record),
           });
         }
 
-        if (!settings.fallbackPhoneEnabled) {
+        if (!settings.fallbackPhoneEnabled || !fallbackContact) {
           return jsonResponse(
             request.url,
             { ok: false, code: 'FALLBACK_DISABLED', message: '车主暂未开启超时应急电话兜底' },
@@ -746,6 +746,7 @@ export default {
           eta?: unknown;
           ownerReply?: unknown;
           shareContact?: unknown;
+          shareContactPhone?: unknown;
           reason?: unknown;
         }>(request);
 
@@ -790,20 +791,48 @@ export default {
           const responder: ResponderRole = body.claimedBy === '家人' ? '家人' : '车主';
           const eta = sanitizeSingleLineText(body.eta, 24) || '约 3 分钟';
           const reply = sanitizeSingleLineText(body.ownerReply, 120);
+          const customContact = sanitizeSingleLineText(body.shareContactPhone, 24);
+          if (customContact && !/^[0-9+\-\s]{6,20}$/.test(customContact)) {
+            return jsonResponse(
+              request.url,
+              { ok: false, message: '临时联系电话格式无效，请检查或留空使用默认号码' },
+              400,
+            );
+          }
           const hasConfiguredContact = Boolean(env.FALLBACK_OWNER_CONTACT?.trim());
+
+          if (body.shareContact === true) {
+            if (!customContact && !hasConfiguredContact) {
+              return jsonResponse(
+                request.url,
+                { ok: false, message: '尚未配置默认联系电话，请填写本次要开放的手机号' },
+                400,
+              );
+            }
+            record.contactSharedByOwner = true;
+            if (customContact) {
+              record.sharedContactOverride = customContact;
+            } else {
+              delete record.sharedContactOverride;
+            }
+          } else if (body.shareContact === false) {
+            record.contactSharedByOwner = false;
+            delete record.sharedContactOverride;
+          }
 
           record.status = 'claimed';
           record.claimedBy = responder;
           record.eta = eta;
           record.ownerReply = reply;
-          if (typeof body.shareContact === 'boolean') {
-            record.contactSharedByOwner = body.shareContact && hasConfiguredContact;
-          }
           record.claimedAt = record.claimedAt || now;
           record.updatedAt = now;
           await updateRequestRecord(env.MOVE_CAR_KV, record);
 
-          const sharedNote = record.contactSharedByOwner ? '（已同步开放您的联系电话供对方直拨）' : '';
+          const sharedNote = record.contactSharedByOwner
+            ? record.sharedContactOverride
+              ? '（已同步开放临时联系电话供对方直拨）'
+              : '（已同步开放默认联系电话供对方直拨）'
+            : '';
           message =
             previousClaimedBy && previousClaimedBy !== responder
               ? `已更新接单（注意：此前 ${previousClaimedBy} 已接单，避免重复下楼）${sharedNote}`
@@ -815,6 +844,7 @@ export default {
           }
           record.status = 'completed';
           record.contactSharedByOwner = false;
+          delete record.sharedContactOverride;
           record.completedAt = now;
           record.updatedAt = now;
           await updateRequestRecord(env.MOVE_CAR_KV, record);
@@ -822,6 +852,7 @@ export default {
         } else if (body.action === 'wrong_car') {
           record.status = 'wrong_car';
           record.contactSharedByOwner = false;
+          delete record.sharedContactOverride;
           record.updatedAt = now;
           await updateRequestRecord(env.MOVE_CAR_KV, record);
           message = '⚠️ 已提示扫码方核对车牌与周边车辆';

@@ -1412,7 +1412,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     }>();
     expect(claimJson.request.status).toBe('claimed');
     expect(claimJson.request.contactShared).toBe(true);
-    expect(claimJson.message).toContain('开放您的联系电话');
+    expect(claimJson.message).toContain('默认联系电话');
 
     // Passive GET /api/status returns boolean contactShared: true and NEVER raw digits
     const statusRes = await worker.fetch(
@@ -1477,5 +1477,180 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
       ctx,
     );
     expect(afterCompleteFb.status).toBe(403);
+  });
+
+  it('13. Owner custom temporary phone on claim: serves custom number instead of default secret, validates format, switches back to default when cleared, and wipes from KV on complete', async () => {
+    const { env, kv } = createTestEnv({ FALLBACK_OWNER_CONTACT: '13501018888' });
+    const ctx = createExecutionContext();
+
+    const createRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.77.1',
+          'user-agent': 'CustomPhoneUA',
+        },
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          lat: 39.9087,
+          lng: 116.3975,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(createRes.status).toBe(200);
+    const { requestId } = await createRes.json<{ requestId: string }>();
+    const stored = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${requestId}`, 'json'))!;
+
+    const confirmHtml = await (
+      await worker.fetch(
+        new Request(`https://car.litianc.cn/r/${requestId}?t=${stored.confirmToken}`),
+        env,
+        ctx,
+      )
+    ).text();
+    expect(confirmHtml).toContain('customContactInput');
+    expect(confirmHtml).toContain('135****8888');
+    expect(confirmHtml).not.toContain('13501018888');
+
+    // Invalid phone format -> 400
+    const badCustomRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          token: stored.confirmToken,
+          action: 'claim',
+          claimedBy: '家人',
+          eta: '马上到',
+          shareContact: true,
+          shareContactPhone: 'invalid-phone',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(badCustomRes.status).toBe(400);
+
+    // Valid custom temporary phone overrides default secret while keeping default secret absent from KV
+    const claimCustomRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          token: stored.confirmToken,
+          action: 'claim',
+          claimedBy: '家人',
+          eta: '约 3 分钟',
+          shareContact: true,
+          shareContactPhone: '13800009999',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(claimCustomRes.status).toBe(200);
+    const claimCustomJson = await claimCustomRes.json<{
+      message: string;
+      request: { contactShared?: boolean };
+    }>();
+    expect(claimCustomJson.request.contactShared).toBe(true);
+    expect(claimCustomJson.message).toContain('临时联系电话');
+
+    // /api/status still returns boolean only, NEVER raw digits
+    const statusText = await (
+      await worker.fetch(new Request(`https://car.litianc.cn/api/status/${requestId}`), env, ctx)
+    ).text();
+    expect(statusText).toContain('"contactShared":true');
+    expect(statusText).not.toContain('13800009999');
+    expect(statusText).not.toContain('13501018888');
+
+    // /api/fallback-contact returns the custom temporary number
+    const fbCustomRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(fbCustomRes.status).toBe(200);
+    expect(await fbCustomRes.json<{ contactPhone: string; sharedByOwner: boolean }>()).toMatchObject({
+      contactPhone: '13800009999',
+      sharedByOwner: true,
+    });
+
+    // Clearing custom phone reverts to default FALLBACK_OWNER_CONTACT and removes override from KV
+    await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          token: stored.confirmToken,
+          action: 'claim',
+          claimedBy: '车主',
+          eta: '约 3 分钟',
+          shareContact: true,
+          shareContactPhone: '',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    for (const v of kv.dumpAllValues()) {
+      expect(v).not.toContain('13800009999');
+      expect(v).not.toContain('13501018888');
+    }
+    const fbDefaultRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect((await fbDefaultRes.json<{ contactPhone: string }>()).contactPhone).toBe('13501018888');
+
+    // Custom phone is also wiped cleanly from KV upon completion
+    await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          token: stored.confirmToken,
+          action: 'claim',
+          shareContact: true,
+          shareContactPhone: '13900007777',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          token: stored.confirmToken,
+          action: 'complete',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    for (const v of kv.dumpAllValues()) {
+      expect(v).not.toContain('13900007777');
+      expect(v).not.toContain('13501018888');
+    }
   });
 });

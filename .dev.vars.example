@@ -1,0 +1,18 @@
+# Wrangler 本地开发密钥模板（复制为 .dev.vars 后填入；生产环境通过 `wrangler secret put` 写入）
+
+# 车主管理页访问口令
+ADMIN_PASSWORD=change_me_to_a_strong_password
+
+# 车辆基础信息（可按需脱敏展示）
+CAR_MODEL=理想 i8
+CAR_CITY=北京
+CAR_PLATE_MASKED=京A·****8
+
+# 车主强提醒通道（按需配置，留空则不启用对应通道）
+BARK_URL_PRIMARY=
+BARK_URL_FAMILY=
+FEISHU_WEBHOOK_URL=
+
+# 超时未响应兜底电话（默认隐藏，超过设定秒数未确认才按开关解锁）
+EMERGENCY_PHONE=
+EMERGENCY_UNLOCK_SECONDS=120

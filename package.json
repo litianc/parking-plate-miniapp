@@ -1,0 +1,20 @@
+{
+  "name": "parking-plate-miniapp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "理想 i8 北京私家车隐私挪车牌（Cloudflare Workers + KV）",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:dry-run": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.0"
+  }
+}

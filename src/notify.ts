@@ -1,0 +1,293 @@
+import { buildAmapUrl, buildAppleMapsUrl } from './geo';
+import type { CarSettings, Env, MoveRequestRecord, NotifyChannelResult } from './types';
+
+const encoder = new TextEncoder();
+
+function toStandardBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Feishu Custom Bot official signature spec:
+ * key = `${timestamp}\n${secret}`, msg = "" -> HMAC-SHA256 -> Base64
+ */
+export async function buildFeishuSign(timestampSec: number | string, secret: string): Promise<string> {
+  const stringToSign = `${timestampSec}\n${secret}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(stringToSign),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const signature = await crypto.subtle.sign('HMAC', key, new Uint8Array(0));
+  return toStandardBase64(new Uint8Array(signature));
+}
+
+export interface NotificationContext {
+  settings: CarSettings;
+  request: MoveRequestRecord;
+  confirmUrl: string;
+  isTest?: boolean;
+}
+
+function formatBeijingTime(ms: number): string {
+  const d = new Date(ms + 8 * 60 * 60 * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  const ss = String(d.getUTCSeconds()).padStart(2, '0');
+  return `${y}-${m}-${day} ${hh}:${mm}:${ss}`;
+}
+
+export async function buildFeishuPayload(
+  ctx: NotificationContext,
+  feishuSecret?: string,
+  timestampSec = Math.floor(Date.now() / 1000),
+): Promise<Record<string, unknown>> {
+  const { settings, request, confirmUrl, isTest } = ctx;
+  const titlePrefix = isTest ? '【通道测试】' : '';
+  const headerTemplate = request.scenario === 'urgent' ? 'red' : 'orange';
+
+  const lines: string[] = [
+    `**车辆**：${settings.carTitle}${settings.showPlate && settings.maskedPlate ? `（${settings.maskedPlate}）` : ''}`,
+    `**场景**：${request.scenarioLabel}`,
+    `**留言**：${request.note || '（未填写附加说明）'}`,
+    `**定位校验**：${
+      request.location
+        ? `✅ 已附带现场定位（GCJ-02: ${request.location.gcjLat}, ${request.location.gcjLng}${
+            request.location.accuracy ? ` · ±${request.location.accuracy}m` : ''
+          }）`
+        : '⚠️ 未开启定位（已通过延迟防骚扰校验）'
+    }`,
+  ];
+
+  if (request.requesterPhone) {
+    lines.push(`**对方回拨电话**：${request.requesterPhone}`);
+  }
+  lines.push(`**时间**：${formatBeijingTime(request.createdAt)}`);
+
+  const actions: Record<string, unknown>[] = [
+    {
+      tag: 'button',
+      text: { tag: 'plain_text', content: '🚀 一键接单 / 回复对方' },
+      type: 'primary',
+      url: confirmUrl,
+    },
+  ];
+
+  if (request.location) {
+    actions.push({
+      tag: 'button',
+      text: { tag: 'plain_text', content: '🗺️ 高德查看现场位置' },
+      type: 'default',
+      url: buildAmapUrl(request.location, settings.carTitle),
+    });
+  }
+
+  const payload: Record<string, unknown> = {
+    msg_type: 'interactive',
+    card: {
+      config: { wide_screen_mode: true },
+      header: {
+        template: headerTemplate,
+        title: {
+          tag: 'plain_text',
+          content: `${titlePrefix}${request.scenarioLabel} · ${settings.carTitle}`,
+        },
+      },
+      elements: [
+        {
+          tag: 'div',
+          text: {
+            tag: 'lark_md',
+            content: lines.join('\n'),
+          },
+        },
+        {
+          tag: 'action',
+          actions,
+        },
+      ],
+    },
+  };
+
+  if (feishuSecret && feishuSecret.trim()) {
+    const tsStr = String(timestampSec);
+    payload.timestamp = tsStr;
+    payload.sign = await buildFeishuSign(tsStr, feishuSecret.trim());
+  }
+
+  return payload;
+}
+
+export function buildPushPlusPayload(
+  ctx: NotificationContext,
+  token: string,
+  topic?: string,
+): Record<string, string> {
+  const { settings, request, confirmUrl, isTest } = ctx;
+  const prefix = isTest ? '[测试] ' : '';
+  const title = `${prefix}${request.scenarioLabel} | ${settings.carTitle}`;
+
+  const mdLines: string[] = [
+    `### ${title}`,
+    `- **车辆**：${settings.carTitle}${settings.showPlate && settings.maskedPlate ? ` (${settings.maskedPlate})` : ''}`,
+    `- **场景**：${request.scenarioLabel}`,
+    `- **对方留言**：${request.note || '无附加留言'}`,
+    `- **位置核验**：${request.location ? `已附带现场 GPS 定位` : '未提供定位（已延迟发送）'}`,
+  ];
+
+  if (request.requesterPhone) {
+    mdLines.push(`- **对方回拨电话**：[${request.requesterPhone}](tel:${request.requesterPhone})`);
+  }
+
+  mdLines.push(`- **时间**：${formatBeijingTime(request.createdAt)}`);
+  mdLines.push('');
+  mdLines.push(`👉 **[点此进入车主/家人一键接单确认页](${confirmUrl})**`);
+
+  if (request.location) {
+    mdLines.push(
+      `🗺️ [高德地图定位](${buildAmapUrl(request.location, settings.carTitle)}) | [Apple 地图](${buildAppleMapsUrl(request.location, settings.carTitle)})`,
+    );
+  }
+
+  const payload: Record<string, string> = {
+    token: token.trim(),
+    title,
+    content: mdLines.join('\n'),
+    template: 'markdown',
+  };
+
+  if (topic && topic.trim()) {
+    payload.topic = topic.trim();
+  }
+
+  return payload;
+}
+
+export function buildBarkPayload(ctx: NotificationContext): Record<string, unknown> {
+  const { settings, request, confirmUrl, isTest } = ctx;
+  const prefix = isTest ? '[测试] ' : '';
+  const bodyParts = [
+    request.note || '请尽快查看并确认预计到达时间',
+    request.location ? '📍已带定位' : '⏳无定位',
+  ];
+  if (request.requesterPhone) {
+    bodyParts.push(`回拨:${request.requesterPhone}`);
+  }
+  return {
+    title: `${prefix}${request.scenarioLabel} · ${settings.carTitle}`,
+    body: bodyParts.join(' | '),
+    group: '理想i8挪车',
+    level: 'timeSensitive',
+    url: confirmUrl,
+  };
+}
+
+export function buildGenericWebhookPayload(ctx: NotificationContext): Record<string, unknown> {
+  const { settings, request, confirmUrl, isTest } = ctx;
+  return {
+    event: isTest ? 'test_notification' : 'move_car_request',
+    carTitle: settings.carTitle,
+    maskedPlate: settings.showPlate ? settings.maskedPlate : undefined,
+    requestId: request.id,
+    scenario: request.scenario,
+    scenarioLabel: request.scenarioLabel,
+    note: request.note,
+    requesterPhone: request.requesterPhone,
+    hasLocation: request.hasLocation,
+    location: request.location,
+    confirmUrl,
+    amapUrl: request.location ? buildAmapUrl(request.location, settings.carTitle) : undefined,
+    createdAt: request.createdAt,
+  };
+}
+
+async function postJson(url: string, body: unknown, timeoutMs = 6000): Promise<{ ok: boolean; detail: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const text = (await res.text()).slice(0, 240);
+    if (!res.ok) {
+      return { ok: false, detail: `HTTP ${res.status}: ${text}` };
+    }
+    try {
+      const parsed = JSON.parse(text) as { code?: number; msg?: string };
+      if (typeof parsed.code === 'number' && parsed.code !== 0 && parsed.code !== 200) {
+        return { ok: false, detail: `code=${parsed.code} ${parsed.msg || ''}`.trim() };
+      }
+    } catch {
+      // Non-JSON 2xx response is still considered ok
+    }
+    return { ok: true, detail: 'sent' };
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : 'network_error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function dispatchNotifications(env: Env, ctx: NotificationContext): Promise<NotifyChannelResult[]> {
+  const jobs: Array<{ channel: NotifyChannelResult['channel']; promise: Promise<{ ok: boolean; detail: string }> }> = [];
+
+  if (env.FEISHU_WEBHOOK_URL && env.FEISHU_WEBHOOK_URL.trim()) {
+    const feishuUrl = env.FEISHU_WEBHOOK_URL.trim();
+    jobs.push({
+      channel: 'feishu',
+      promise: buildFeishuPayload(ctx, env.FEISHU_WEBHOOK_SECRET).then((payload) => postJson(feishuUrl, payload)),
+    });
+  }
+
+  if (env.PUSHPLUS_TOKEN && env.PUSHPLUS_TOKEN.trim()) {
+    const payload = buildPushPlusPayload(ctx, env.PUSHPLUS_TOKEN, env.PUSHPLUS_TOPIC);
+    jobs.push({
+      channel: 'pushplus',
+      promise: postJson('https://www.pushplus.plus/send', payload),
+    });
+  }
+
+  if (env.BARK_URL && env.BARK_URL.trim()) {
+    const barkEndpoint = env.BARK_URL.trim().replace(/\/+$/, '');
+    jobs.push({
+      channel: 'bark',
+      promise: postJson(barkEndpoint, buildBarkPayload(ctx)),
+    });
+  }
+
+  if (env.GENERIC_WEBHOOK_URL && env.GENERIC_WEBHOOK_URL.trim()) {
+    jobs.push({
+      channel: 'webhook',
+      promise: postJson(env.GENERIC_WEBHOOK_URL.trim(), buildGenericWebhookPayload(ctx)),
+    });
+  }
+
+  if (jobs.length === 0) {
+    return [];
+  }
+
+  const settled = await Promise.allSettled(jobs.map((j) => j.promise));
+  return settled.map((item, idx) => {
+    const channel = jobs[idx]!.channel;
+    if (item.status === 'fulfilled') {
+      return { channel, ok: item.value.ok, detail: item.value.detail };
+    }
+    return {
+      channel,
+      ok: false,
+      detail: item.reason instanceof Error ? item.reason.message : 'unexpected_error',
+    };
+  });
+}

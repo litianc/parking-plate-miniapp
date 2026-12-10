@@ -67,6 +67,9 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(html).not.toMatch(/https?:\/\//i);
     expect(html).toContain('理想 i8 · 临时停靠');
     expect(html).toContain('京A·Q***8');
+    expect(html).toContain('第 1 步');
+    expect(html).toContain('NO_LOC_DELAY = 0');
+    expect(html).toContain('URGE_AFTER_SEC = 30');
 
     // Zero leaked secrets or owner phone numbers
     expect(html).not.toContain(env.ADMIN_PASSWORD!);
@@ -156,9 +159,51 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(overseasBd.bdLng).toBe(-122.4194);
   });
 
-  it('4. Enforces no-location delay, 60s cooldown, daily limit, 30-day blocklist, and admin unblock', async () => {
+  it('4. Enforces 0s default no-loc notify, optional 25s no-loc delay, 60s cooldown, daily limit, 30-day blocklist, and admin unblock', async () => {
     const { env } = createTestEnv();
     const ctx = createExecutionContext();
+
+    // Default noLocDelaySeconds = 0 sends immediately even without GPS coordinates
+    const instantNoLocRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '223.104.3.199',
+          'user-agent': 'DeviceZeroDelay',
+        },
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          note: '默认0秒无定位直发',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(instantNoLocRes.status).toBe(200);
+
+    // Enable 25s noLocDelaySeconds in admin settings and verify signed ticket enforcement
+    const loginRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: env.ADMIN_PASSWORD }),
+      }),
+      env,
+      ctx,
+    );
+    const adminCookie = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+    await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/settings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ noLocDelaySeconds: 25 }),
+      }),
+      env,
+      ctx,
+    );
+
     const headersA = {
       'content-type': 'application/json',
       'cf-connecting-ip': '223.104.3.88',
@@ -225,17 +270,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     const cooldownData = await cooldownRes.json<{ code: string; retryAfter: number }>();
     expect(cooldownData.code).toBe('COOLDOWN');
     expect(cooldownData.retryAfter).toBe(45);
-
-    const loginRes = await worker.fetch(
-      new Request('https://car.litianc.cn/api/admin/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ password: env.ADMIN_PASSWORD }),
-      }),
-      env,
-      ctx,
-    );
-    const adminCookie = loginRes.headers.get('set-cookie')!.split(';')[0]!;
 
     await worker.fetch(
       new Request('https://car.litianc.cn/api/admin/settings', {
@@ -499,13 +533,13 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
       slogan: '马上下来',
       ownerMode: 'active' as const,
       cooldownSeconds: 60,
-      noLocDelaySeconds: 25,
+      noLocDelaySeconds: 0,
       dailyLimit: 12,
       pushplusChannels: ['wechat' as const],
-      urgeAfterSeconds: 60,
+      urgeAfterSeconds: 30,
       escalationMode: 'voice' as const,
       fallbackPhoneEnabled: true,
-      fallbackAfterUrgeSeconds: 300,
+      fallbackAfterUrgeSeconds: 60,
       plateToken: 'i8_tok_123',
       updatedAt: Date.now(),
     };
@@ -963,7 +997,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     }
   });
 
-  it('10. Stage 3 fallback contact: unlocks owner phone 5 minutes after urge if still pending', async () => {
+  it('10. Stage 3 fallback contact: unlocks owner phone 60s after 30s urge if still pending', async () => {
     const { env, kv } = createTestEnv({ FALLBACK_OWNER_CONTACT: '13501018888' });
     const ctx = createExecutionContext();
 
@@ -1003,8 +1037,8 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(beforeUrgeRes.status).toBe(403);
     expect((await beforeUrgeRes.json<{ code: string }>()).code).toBe('URGE_REQUIRED_FIRST');
 
-    // Stage 2 (t=61s): Trigger urge (phone wakeup)
-    vi.advanceTimersByTime(61 * 1000);
+    // Stage 2 (t=31s): Trigger urge (phone wakeup)
+    vi.advanceTimersByTime(31 * 1000);
     const urgeRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/urge', {
         method: 'POST',
@@ -1019,7 +1053,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
       urgedAt: number;
       request: { fallbackUnlockAt?: number };
     }>();
-    expect(urgeData.request.fallbackUnlockAt).toBe(urgeData.urgedAt + 300_000);
+    expect(urgeData.request.fallbackUnlockAt).toBe(urgeData.urgedAt + 60_000);
 
     // Passive GET /api/status still NEVER returns the phone number
     const statusText = await (
@@ -1027,8 +1061,8 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     ).text();
     expect(statusText).not.toContain('13501018888');
 
-    // At t = 61s + 120s (only 2 minutes after urge) -> 425 FALLBACK_TOO_EARLY
-    vi.advanceTimersByTime(120 * 1000);
+    // At t = 31s + 20s (40s remaining) -> 425 FALLBACK_TOO_EARLY
+    vi.advanceTimersByTime(20 * 1000);
     const earlyFallback = await worker.fetch(
       new Request('https://car.litianc.cn/api/fallback-contact', {
         method: 'POST',
@@ -1041,10 +1075,10 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(earlyFallback.status).toBe(425);
     const earlyFbJson = await earlyFallback.json<{ code: string; waitSeconds: number }>();
     expect(earlyFbJson.code).toBe('FALLBACK_TOO_EARLY');
-    expect(earlyFbJson.waitSeconds).toBe(180);
+    expect(earlyFbJson.waitSeconds).toBe(40);
 
-    // At t = 61s + 301s (5 minutes after urge, still pending) -> 200 unlocks contactPhone
-    vi.advanceTimersByTime(181 * 1000);
+    // At t = 31s + 61s (60s elapsed after urge, still pending) -> 200 unlocks contactPhone
+    vi.advanceTimersByTime(41 * 1000);
     const unlockRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/fallback-contact', {
         method: 'POST',

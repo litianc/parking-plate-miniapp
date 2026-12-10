@@ -218,7 +218,8 @@ export default {
           return htmlResponse(request.url, renderMinimal404Html(), 404);
         }
         const delayTicket = await createDelayTicket(env.MOVE_CAR_KV, settings.plateToken);
-        return htmlResponse(request.url, renderRequesterPage(settings, delayTicket), 200, {
+        const fallbackEnabled = Boolean(env.FALLBACK_OWNER_CONTACT?.trim()) && settings.fallbackPhoneEnabled;
+        return htmlResponse(request.url, renderRequesterPage(settings, delayTicket, fallbackEnabled), 200, {
           'content-security-policy': STRICT_SCAN_CSP,
           'permissions-policy': PERMISSIONS_SCAN_PAGE,
         });
@@ -419,7 +420,7 @@ export default {
         }
 
         const now = Date.now();
-        const urgeAfterSec = Math.max(30, settings.urgeAfterSeconds);
+        const urgeAfterSec = Math.max(15, settings.urgeAfterSeconds);
         const requiredMs = urgeAfterSec * 1000 - 2000;
         const elapsedMs = now - record.createdAt;
         if (elapsedMs < requiredMs) {
@@ -538,7 +539,7 @@ export default {
         }
 
         const now = Date.now();
-        const fallbackDelaySec = Math.max(60, settings.fallbackAfterUrgeSeconds);
+        const fallbackDelaySec = Math.max(30, settings.fallbackAfterUrgeSeconds);
         const requiredMs = fallbackDelaySec * 1000 - 2000;
         const elapsedMs = now - record.urgedAt;
         if (elapsedMs < requiredMs) {
@@ -842,7 +843,7 @@ export default {
             pushplusChannels: Array.isArray(body.pushplusChannels)
               ? sanitizePushPlusChannels(body.pushplusChannels)
               : current.pushplusChannels,
-            urgeAfterSeconds: clampInt(body.urgeAfterSeconds, 30, 300, current.urgeAfterSeconds),
+            urgeAfterSeconds: clampInt(body.urgeAfterSeconds, 15, 300, current.urgeAfterSeconds),
             escalationMode: isValidEscalationMode(body.escalationMode)
               ? body.escalationMode
               : current.escalationMode,
@@ -852,7 +853,7 @@ export default {
                 : current.fallbackPhoneEnabled,
             fallbackAfterUrgeSeconds: clampInt(
               body.fallbackAfterUrgeSeconds,
-              60,
+              30,
               1800,
               current.fallbackAfterUrgeSeconds,
             ),

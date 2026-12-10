@@ -348,7 +348,7 @@ th{color:var(--sub);font-weight:600}
             ${channelPill(channels.pushplus, 'PushPlus 微信', channels.pushplusTopic ? '群组广播' : '')}
             ${channelPill(channels.bark, 'Bark')}
             ${channelPill(channels.webhook, '通用 Webhook')}
-            ${channelPill(Boolean(channels.fallbackContactMasked), '5分钟超时兜底电话', channels.fallbackContactMasked || '未配 Secret')}
+            ${channelPill(Boolean(channels.fallbackContactMasked), '超时兜底电话', channels.fallbackContactMasked || '未配 Secret')}
           </div>
           <div class="btn-row" style="margin-top:12px">
             <button type="button" class="btn btn-emerald" id="testNotifyBtn">🔔 一键发送测试通知</button>
@@ -397,7 +397,7 @@ th{color:var(--sub);font-weight:600}
               <input type="number" id="f_cooldown" min="10" max="600" value="${settings.cooldownSeconds}">
             </div>
             <div class="field">
-              <label>无定位防恶作剧延迟（秒）</label>
+              <label>无定位防恶作剧延迟（秒，默认 0 秒直发）</label>
               <input type="number" id="f_noLocDelay" min="0" max="120" value="${settings.noLocDelaySeconds}">
             </div>
           </div>
@@ -407,8 +407,8 @@ th{color:var(--sub);font-weight:600}
               <input type="number" id="f_dailyLimit" min="1" max="100" value="${settings.dailyLimit}">
             </div>
             <div class="field">
-              <label>二次加急解锁等待（秒）</label>
-              <input type="number" id="f_urgeAfter" min="30" max="300" value="${settings.urgeAfterSeconds}">
+              <label>二次加急解锁等待（秒，默认 30 秒）</label>
+              <input type="number" id="f_urgeAfter" min="15" max="300" value="${settings.urgeAfterSeconds}">
             </div>
           </div>
           <div class="field">
@@ -458,8 +458,8 @@ th{color:var(--sub);font-weight:600}
             <span>启用“电话叫醒后超时无反馈，向对方提供车主应急手机号”</span>
           </label>
           <div class="field">
-            <label>电话叫醒后等待解锁时间（秒，默认 300 秒 = 5 分钟）</label>
-            <input type="number" id="f_fallbackSec" min="60" max="1800" value="${settings.fallbackAfterUrgeSeconds}">
+            <label>电话叫醒后等待解锁时间（秒，默认 60 秒）</label>
+            <input type="number" id="f_fallbackSec" min="30" max="1800" value="${settings.fallbackAfterUrgeSeconds}">
             <div style="font-size:11.5px;color:var(--sub);margin-top:4px">
               需通过 <code>npx wrangler secret put FALLBACK_OWNER_CONTACT</code> 注入号码方生效，绝不落盘 KV。
             </div>

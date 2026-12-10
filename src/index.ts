@@ -357,6 +357,108 @@ export default {
         });
       }
 
+      // 3a. Late-arriving GPS supplement from same scan device: POST /api/location
+      if (method === 'POST' && pathname === '/api/location') {
+        const parsed = await readBoundedJsonBody<{
+          requestId?: unknown;
+          plateToken?: unknown;
+          lat?: unknown;
+          lng?: unknown;
+          accuracy?: unknown;
+        }>(request);
+        if (!parsed.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: parsed.code, message: parsed.message },
+            parsed.status,
+          );
+        }
+
+        const { requestId, plateToken, lat, lng, accuracy } = parsed.data;
+        if (
+          typeof requestId !== 'string' ||
+          typeof plateToken !== 'string' ||
+          !requestId ||
+          !plateToken ||
+          plateToken.length > 128
+        ) {
+          return jsonResponse(request.url, { ok: false, message: '请求参数不完整' }, 400);
+        }
+
+        const settings = await getOrInitSettings(env);
+        const validPlate = await constantTimeEqualStrings(plateToken, settings.plateToken);
+        if (!validPlate) {
+          return jsonResponse(request.url, { ok: false, message: '码牌链接不存在或已失效' }, 404);
+        }
+
+        const deviceHash = await computeDeviceHash(request);
+        if (await isDeviceBlocked(env.MOVE_CAR_KV, deviceHash)) {
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'BLOCKED',
+              message: '该设备已被车主限制发送提醒，如有误判请联系现场物业协助。',
+            },
+            403,
+          );
+        }
+
+        const record = await getRequestRecord(env.MOVE_CAR_KV, requestId);
+        if (!record) {
+          return jsonResponse(request.url, { ok: false, message: '请求记录不存在或已过期' }, 404);
+        }
+
+        const sameDevice = await constantTimeEqualStrings(deviceHash, record.deviceHash);
+        if (!sameDevice) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'DEVICE_MISMATCH', message: '仅限原扫码设备补充位置信息' },
+            403,
+          );
+        }
+
+        if (record.status !== 'pending' && record.status !== 'claimed') {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'ALREADY_HANDLED', message: '请求已结束，无需补充位置' },
+            409,
+          );
+        }
+
+        if (record.location) {
+          return jsonResponse(request.url, { ok: true, alreadyAttached: true, hasLocation: true });
+        }
+
+        const geo =
+          typeof lat === 'number' && typeof lng === 'number'
+            ? buildGeoPoint(lat, lng, typeof accuracy === 'number' ? accuracy : undefined)
+            : undefined;
+        if (!geo) {
+          return jsonResponse(request.url, { ok: false, message: '无效的位置坐标' }, 400);
+        }
+
+        record.location = geo;
+        record.hasLocation = true;
+        record.updatedAt = Date.now();
+        await updateRequestRecord(env.MOVE_CAR_KV, record);
+
+        const baseUrl = resolveBaseUrl(request, env);
+        const confirmUrl = `${baseUrl}/r/${encodeURIComponent(record.id)}?t=${encodeURIComponent(record.confirmToken)}`;
+        const locResults = await dispatchNotifications(env, {
+          settings,
+          request: record,
+          confirmUrl,
+          isLocationUpdate: true,
+        });
+
+        record.notifyResults = [...(record.notifyResults || []), ...locResults];
+        record.updatedAt = Date.now();
+        await updateRequestRecord(env.MOVE_CAR_KV, record);
+
+        return jsonResponse(request.url, { ok: true, hasLocation: true });
+      }
+
       // 3b. Requester 1-time 60s unacknowledged escalation: POST /api/urge
       if (method === 'POST' && pathname === '/api/urge') {
         const parsed = await readBoundedJsonBody<{ requestId?: unknown; plateToken?: unknown }>(request);

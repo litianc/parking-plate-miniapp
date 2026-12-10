@@ -70,6 +70,8 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(html).toContain('第 1 步');
     expect(html).toContain('NO_LOC_DELAY = 0');
     expect(html).toContain('URGE_AFTER_SEC = 30');
+    expect(html).toContain('enableHighAccuracy:true');
+    expect(html).toContain('/api/location');
 
     // Zero leaked secrets or owner phone numbers
     expect(html).not.toContain(env.ADMIN_PASSWORD!);
@@ -581,8 +583,16 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(pushPlusPayload.token).toBe('pp-token-1');
     expect(pushPlusPayload.topic).toBe('i8-family-topic');
     expect(pushPlusPayload.template).toBe('markdown');
+    expect(pushPlusPayload.title).toContain('📍带定位');
     expect(pushPlusPayload.content).toContain(confirmUrl);
     expect(pushPlusPayload.content).toContain('api.map.baidu.com/marker');
+
+    const locSupPayload = buildPushPlusPayload(
+      { settings: sampleSettings, request: sampleReq, confirmUrl, isLocationUpdate: true },
+      'pp-token-1',
+    );
+    expect(locSupPayload.title).toContain('[📍位置补充] ');
+    expect(locSupPayload.title).toContain('📍带定位');
 
     const voicePayload = buildPushPlusEscalationPayload(
       { settings: sampleSettings, request: sampleReq, confirmUrl, isUrge: true },
@@ -1163,5 +1173,151 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     );
     expect(disabledFallback.status).toBe(403);
     expect((await disabledFallback.json<{ code: string }>()).code).toBe('FALLBACK_DISABLED');
+  });
+
+  it('11. Late-arriving location supplement (POST /api/location): attaches GPS to pending request, pushes map links, rejects cross-device spoof, and renders in /admin', async () => {
+    const { env } = createTestEnv({ FEISHU_WEBHOOK_URL: '' });
+    const ctx = createExecutionContext();
+
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.body && typeof init.body === 'string') {
+          sentPayloads.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
+        return new Response(JSON.stringify({ code: 200, msg: 'ok' }), { status: 200 });
+      }),
+    );
+
+    const sameDeviceHeaders = {
+      'content-type': 'application/json',
+      'cf-connecting-ip': '114.247.1.1',
+      'user-agent': 'MobileScanUA/1.0',
+    };
+
+    // Create request without GPS coordinates (hasLocation: false)
+    const createRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: sameDeviceHeaders,
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          note: '先通知，定位晚一秒获取到',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(createRes.status).toBe(200);
+    const { requestId } = await createRes.json<{ requestId: string }>();
+
+    const initialStored = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${requestId}`, 'json'))!;
+    expect(initialStored.hasLocation).toBe(false);
+    expect(sentPayloads).toHaveLength(1);
+    expect(String(sentPayloads[0]!.title)).not.toContain('📍带定位');
+
+    // Cross-device spoof MUST be rejected with 403 DEVICE_MISMATCH
+    const spoofRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/location', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.1.2',
+          'user-agent': 'AttackerUA/1.0',
+        },
+        body: JSON.stringify({
+          requestId,
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          lat: 39.9087,
+          lng: 116.3975,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(spoofRes.status).toBe(403);
+    expect((await spoofRes.json<{ code: string }>()).code).toBe('DEVICE_MISMATCH');
+
+    // Same device late-attaches Beijing GPS -> 200 + free PushPlus supplement notification
+    sentPayloads.length = 0;
+    const attachRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/location', {
+        method: 'POST',
+        headers: sameDeviceHeaders,
+        body: JSON.stringify({
+          requestId,
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          lat: 39.9087,
+          lng: 116.3975,
+          accuracy: 18,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(attachRes.status).toBe(200);
+    expect(await attachRes.json<{ ok: boolean; hasLocation: boolean }>()).toEqual({
+      ok: true,
+      hasLocation: true,
+    });
+
+    expect(sentPayloads).toHaveLength(1);
+    expect(String(sentPayloads[0]!.title)).toContain('[📍位置补充]');
+    expect(String(sentPayloads[0]!.title)).toContain('📍带定位');
+    expect(String(sentPayloads[0]!.content)).toContain('api.map.baidu.com/marker');
+    expect(String(sentPayloads[0]!.content)).toContain('uri.amap.com/marker');
+    expect(sentPayloads.some((p) => p.channel === 'voice' || p.channel === 'sms')).toBe(false);
+
+    const updatedStored = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${requestId}`, 'json'))!;
+    expect(updatedStored.hasLocation).toBe(true);
+    expect(updatedStored.location?.gcjLat).toBeCloseTo(39.9101, 3);
+    expect(updatedStored.location?.bdLat).toBeCloseTo(39.9164, 3);
+
+    // Duplicate late-attach returns 200 idempotently without re-notifying
+    sentPayloads.length = 0;
+    const dupRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/location', {
+        method: 'POST',
+        headers: sameDeviceHeaders,
+        body: JSON.stringify({
+          requestId,
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          lat: 39.9087,
+          lng: 116.3975,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(dupRes.status).toBe(200);
+    expect(await dupRes.json<{ ok: boolean; alreadyAttached?: boolean }>()).toMatchObject({
+      ok: true,
+      alreadyAttached: true,
+    });
+    expect(sentPayloads).toHaveLength(0);
+
+    // Verify /admin records table renders map links for the supplemented record
+    const loginRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: env.ADMIN_PASSWORD }),
+      }),
+      env,
+      ctx,
+    );
+    const adminCookie = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+    const adminRes = await worker.fetch(
+      new Request('https://car.litianc.cn/admin', { headers: { cookie: adminCookie } }),
+      env,
+      ctx,
+    );
+    expect(adminRes.status).toBe(200);
+    const adminHtml = await adminRes.text();
+    expect(adminHtml).toContain('现场位置');
+    expect(adminHtml).toContain('api.map.baidu.com/marker');
+    expect(adminHtml).toContain('uri.amap.com/marker');
   });
 });

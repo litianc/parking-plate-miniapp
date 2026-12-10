@@ -1,3 +1,4 @@
+import { buildAmapUrl, buildBaiduMapsUrl } from '../geo';
 import { generateQrMatrix, renderQrSvg } from '../qrcode';
 import { escapeHtml } from '../security';
 import {
@@ -522,6 +523,7 @@ th{color:var(--sub);font-weight:600}
                   <tr>
                     <th>时间</th>
                     <th>场景 & 留言</th>
+                    <th>现场位置</th>
                     <th>回拨电话</th>
                     <th>状态 / 接单</th>
                     <th>设备指纹</th>
@@ -536,6 +538,11 @@ th{color:var(--sub);font-weight:600}
                         <td><strong>${escapeHtml(r.scenarioLabel)}</strong><br><span style="color:var(--sub)">${escapeHtml(
                           r.note || '-',
                         )}</span></td>
+                        <td>${
+                          r.location
+                            ? `<a class="btn" style="padding:4px 8px;font-size:12px" href="${escapeHtml(buildBaiduMapsUrl(r.location, settings.carTitle))}" target="_blank" rel="noopener">🗺️ 百度</a> <a class="btn" style="padding:4px 8px;font-size:12px" href="${escapeHtml(buildAmapUrl(r.location, settings.carTitle))}" target="_blank" rel="noopener">🧭 高德</a>${r.location.accuracy ? `<div style="font-size:11px;color:var(--sub);margin-top:3px">±${r.location.accuracy}m</div>` : ''}`
+                            : '<span style="color:var(--sub)">未附带</span>'
+                        }</td>
                         <td>${r.requesterPhone ? escapeHtml(r.requesterPhone) : '-'}</td>
                         <td>${escapeHtml(r.status)}${
                           r.claimedBy ? ` · ${escapeHtml(r.claimedBy)} (${escapeHtml(r.eta || '')})` : ''

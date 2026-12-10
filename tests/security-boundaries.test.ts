@@ -145,6 +145,26 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       ctx,
     );
     expect(evilFallbackRes.status).toBe(403);
+
+    // 1g. POST /api/location with cross-origin MUST be rejected with 403
+    const evilLocRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/location', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://evil-attacker.example.com',
+        },
+        body: JSON.stringify({
+          requestId: 'req_test',
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          lat: 39.9,
+          lng: 116.4,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(evilLocRes.status).toBe(403);
   });
 
   it('2. 请求体边界防护：拦截非 JSON Content-Type (415)、超大请求体 DoS (413) 与非法 HTTP 方法 (405)', async () => {
@@ -205,6 +225,29 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
     );
     expect(putRes.status).toBe(405);
     expect(putRes.headers.get('allow')).toBe('GET, POST');
+
+    // POST /api/location enforces non-JSON (415) and > 8KB body limit (413)
+    const locFormRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/location', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'requestId=req_1',
+      }),
+      env,
+      ctx,
+    );
+    expect(locFormRes.status).toBe(415);
+
+    const locOversizedRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/location', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ plateToken: 'A'.repeat(10 * 1024) }),
+      }),
+      env,
+      ctx,
+    );
+    expect(locOversizedRes.status).toBe(413);
   });
 
   it('3. 管理后台防爆破与认证闭环：连续 5 次错误锁定 15 分钟、防篡改 Cookie、缺省密码 Fail-Closed', async () => {

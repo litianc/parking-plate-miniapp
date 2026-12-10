@@ -84,6 +84,8 @@ textarea{resize:none;height:74px;margin-top:12px}
 .loc-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:11px 12px;border-radius:12px;background:var(--card2);border:1px solid var(--line)}
 .loc-title{font-size:13.5px;font-weight:600}
 .loc-desc{font-size:11.5px;color:var(--sub);margin-top:2px}
+.loc-ok{color:#6ee7b7}
+.loc-warn{color:#fcd34d}
 .switch{position:relative;width:46px;height:26px;flex:0 0 auto}
 .switch input{opacity:0;width:0;height:0}
 .slider{position:absolute;inset:0;background:#374151;border-radius:999px;cursor:pointer;transition:.2s}
@@ -196,9 +198,50 @@ var NO_LOC_DELAY = ${Number(settings.noLocDelaySeconds) || 0};
 var URGE_AFTER_SEC = ${Number(settings.urgeAfterSeconds) || 30};
 var FALLBACK_AFTER_URGE_SEC = ${Number(settings.fallbackAfterUrgeSeconds) || 60};
 var FALLBACK_ENABLED = ${fallbackEnabled ? 'true' : 'false'};
-var dt=${safeDelayTicketJson},ps=Date.now(),sc='blocked',dTm=null,pTm=null,uTk=null,cid='',cur=null,uBsy=false,up='',fbF=false,fbErr=false,sk='i8_req_'+PT,IDLE='🔔 一键通知车主挪车';
+var dt=${safeDelayTicketJson},ps=Date.now(),sc='blocked',dTm=null,pTm=null,uTk=null,cid='',cur=null,uBsy=false,up='',fbF=false,fbErr=false,cGeo=null,gSt='idle',gPr=null,sentGeo=false,sk='i8_req_'+PT,IDLE='🔔 一键通知车主挪车';
 var $=function(i){return document.getElementById(i)};
-var pills=document.querySelectorAll('#scenarioGroup .pill'),ni=$('noteInput'),pi=$('phoneInput'),lt=$('locToggle'),sb=$('submitBtn'),cdb=$('cancelDelayBtn'),ab=$('alertBox'),fc=$('formCard'),stc=$('statusCard'),stt=$('stateTitle'),sts=$('stateSub'),sbx=$('stepBox'),s1=$('st1'),s2=$('st2'),s3=$('st3'),rb=$('replyBox'),pb=$('pollBadge'),ub=$('urgeBtn'),ftb=$('fallbackTelBtn'),uh=$('urgeHint'),bfb=$('backFormBtn');
+var pills=document.querySelectorAll('#scenarioGroup .pill'),ni=$('noteInput'),pi=$('phoneInput'),lt=$('locToggle'),ld=$('locDesc'),sb=$('submitBtn'),cdb=$('cancelDelayBtn'),ab=$('alertBox'),fc=$('formCard'),stc=$('statusCard'),stt=$('stateTitle'),sts=$('stateSub'),sbx=$('stepBox'),s1=$('st1'),s2=$('st2'),s3=$('st3'),rb=$('replyBox'),pb=$('pollBadge'),ub=$('urgeBtn'),ftb=$('fallbackTelBtn'),uh=$('urgeHint'),bfb=$('backFormBtn');
+function setLocTip(t,c){if(ld){ld.className='loc-desc'+(c?' '+c:'');ld.textContent=t}}
+async function uploadLateGeo(id,g){
+if(!id||!g||sentGeo)return;sentGeo=true;
+try{
+var r=await fetch('/api/location',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:id,plateToken:PT,lat:g.lat,lng:g.lng,accuracy:g.accuracy})});
+var d=await r.json();
+if(r.ok&&d&&d.ok){setAl(uh,'📍 已补充发送现场定位至车主（百度/高德地图可用）','info');if(cur)renderSt(cur);return}
+sentGeo=false;
+}catch(e){sentGeo=false}
+}
+function acquireGeo(force){
+if(cGeo&&!force)return Promise.resolve(cGeo);
+if(gPr)return gPr;
+if(!navigator.geolocation){gSt='error';setLocTip('当前浏览器不支持定位，将直接通知车主','loc-warn');return Promise.resolve(null)}
+gSt='loading';setLocTip('📍 正在获取现场定位，如弹出权限请点“允许”...','');
+gPr=new Promise(function(resolve){
+var done=false;
+function onOk(p){
+if(done)return;done=true;
+var g={lat:p.coords.latitude,lng:p.coords.longitude,accuracy:p.coords.accuracy};
+cGeo=g;gSt='ready';gPr=null;
+setLocTip('✅ 已获取现场定位（精度 ±'+Math.round(g.accuracy||0)+'m），发送即附带地图','loc-ok');
+if(cid&&!sentGeo)uploadLateGeo(cid,g);
+resolve(g);
+}
+function onFinalErr(){
+if(done)return;done=true;
+gSt='error';gPr=null;
+setLocTip('⚠️ 暂未获取到定位信号（地库属正常，仍可 0 秒直发）','loc-warn');
+resolve(null);
+}
+function onPrimaryErr(err){
+if(done)return;
+if(err&&err.code===1){done=true;gSt='denied';gPr=null;setLocTip('⚠️ 浏览器未授权定位（仍可 0 秒直接呼叫车主）','loc-warn');resolve(null);return}
+navigator.geolocation.getCurrentPosition(onOk,onFinalErr,{enableHighAccuracy:false,timeout:4000,maximumAge:120000});
+}
+navigator.geolocation.getCurrentPosition(onOk,onPrimaryErr,{enableHighAccuracy:true,timeout:10000,maximumAge:60000});
+});
+return gPr;
+}
+lt.addEventListener('change',function(){if(lt.checked){acquireGeo(true)}else{setLocTip('已关闭定位，将直接发送通知','')}});
 function p2(n){return n<10?'0'+n:''+n}
 function fClk(ms){var d=new Date(ms||Date.now());return p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds())}
 function setSt(el,c,t){el.className='step'+(c?' '+c:'');el.textContent=t}
@@ -207,27 +250,33 @@ function rSb(){sb.disabled=false;sb.textContent=IDLE}
 for(var i=0;i<pills.length;i++){pills[i].addEventListener('click',function(){for(var j=0;j<pills.length;j++)pills[j].classList.remove('active');this.classList.add('active');sc=this.getAttribute('data-code')||'blocked'})}
 function clrCd(){if(dTm){clearInterval(dTm);dTm=null}cdb.style.display='none';rSb()}
 cdb.addEventListener('click',function(){clrCd();setAl(ab,'已取消发送','info')});
-function getGeo(){return new Promise(function(r){if(!navigator.geolocation){r(null);return}navigator.geolocation.getCurrentPosition(function(p){r({lat:p.coords.latitude,lng:p.coords.longitude,accuracy:p.coords.accuracy})},function(){r(null)},{enableHighAccuracy:false,timeout:1800,maximumAge:60000})})}
 function startCd(w,m){clrCd();var l=w;sb.disabled=true;cdb.style.display='block';setAl(ab,m||('未附带定位，倒计时 '+l+' 秒后自动发送...'),'info');sb.textContent='⏳ '+l+' 秒后自动发送...';dTm=setInterval(function(){l-=1;if(l<=0){clrCd();sendReq(null)}else{sb.disabled=true;sb.textContent='⏳ '+l+' 秒后自动发送...'}},1000)}
 async function sendReq(geo){
-sb.disabled=true;sb.textContent='正在呼叫车主...';setAl(ab,'','');
+sb.disabled=true;sb.textContent='正在呼叫车主...';setAl(ab,'','');sentGeo=Boolean(geo);
 try{
 var pl={plateToken:PT,scenario:sc,note:ni.value.trim(),requesterPhone:pi.value.trim(),delayTicket:dt};
 if(geo){pl.lat=geo.lat;pl.lng=geo.lng;pl.accuracy=geo.accuracy}
 var res=await fetch('/api/notify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(pl)});
 var data=await res.json();
 if(res.status===425&&data&&data.code==='NO_LOC_DELAY_REQUIRED'){if(data.delayTicket){dt=data.delayTicket;ps=Date.now()}startCd(data.waitSeconds||NO_LOC_DELAY,data.message);return}
-if(!res.ok||!data.ok){rSb();setAl(ab,(data&&data.message)||'发送失败，请稍后重试','err');return}
+if(!res.ok||!data.ok){sentGeo=false;rSb();setAl(ab,(data&&data.message)||'发送失败，请稍后重试','err');return}
 if(data.nextDelayTicket){dt=data.nextDelayTicket;ps=Date.now()}
 rSb();try{sessionStorage.setItem(sk,data.requestId)}catch(e){}
 enterSt(data.requestId);
-}catch(e){rSb();setAl(ab,'网络连接异常，请检查信号后重试','err')}
+if(!sentGeo&&lt.checked&&cGeo)uploadLateGeo(data.requestId,cGeo);
+}catch(e){sentGeo=false;rSb();setAl(ab,'网络连接异常，请检查信号后重试','err')}
 }
 sb.addEventListener('click',async function(){
 setAl(ab,'','');var ph=pi.value.trim();
 if(ph&&!/^[0-9+\\-\\s]{6,20}$/.test(ph)){setAl(ab,'回拨电话格式不正确，请填写有效手机号或留空','err');return}
-var geo=null;
-if(lt.checked){sb.disabled=true;sb.textContent=NO_LOC_DELAY>0?'📍 正在核验现场位置...':'🔔 正在通知车主...';geo=await getGeo();if(geo){await sendReq(geo);return}}
+if(lt.checked){
+if(cGeo){await sendReq(cGeo);return}
+if(gSt!=='denied'){
+sb.disabled=true;sb.textContent='📍 正在获取定位（请点允许）...';
+var geo=await Promise.race([acquireGeo(false),new Promise(function(r){setTimeout(function(){r(null)},4500)})]);
+if(geo){await sendReq(geo);return}
+}
+}
 var rem=Math.max(0,NO_LOC_DELAY-Math.floor((Date.now()-ps)/1000));
 if(rem>0){startCd(rem,(lt.checked?'地库信号弱或未开启定位权限，将在 ':'未开启定位，倒计时 ')+rem+' 秒后自动发送')}else{await sendReq(null)}
 });
@@ -278,7 +327,7 @@ if(!res.ok||!data.ok){setAl(uh,(data&&data.message)||'加急失败，请稍后�
 });
 function renderSt(item){
 cur=item;rb.style.display='none';
-if(item.status==='pending'){stt.textContent='✅ 已推送强提醒，等待车主确认...';sts.textContent='事由：'+item.scenarioLabel+' · 页面每 3 秒自动同步回执';pb.textContent='● 实时同步中'}
+if(item.status==='pending'){stt.textContent='✅ 已推送强提醒，等待车主确认...';sts.textContent='事由：'+item.scenarioLabel+' · '+(sentGeo?'📍已带现场定位':'⏳暂未附带定位')+' · 每 3 秒同步';pb.textContent='● 实时同步中'}
 else if(item.status==='claimed'){var who=item.claimedBy||'车主';stt.textContent='🚗 '+who+'已接单'+(item.eta?(' · 预计 '+item.eta):'');sts.textContent='车主已知晓并正在赶往车辆旁，请稍候片刻';if(item.ownerReply){rb.style.display='block';rb.textContent='💬 '+who+'回复：“'+item.ownerReply+'”'}}
 else if(item.status==='completed'){stt.textContent='🎉 车主已处理完成';sts.textContent='感谢您的理解与配合，祝您一路顺风！';pb.textContent='✓ 已完成';if(item.ownerReply){rb.style.display='block';rb.textContent='💬 留言：“'+item.ownerReply+'”'}if(pTm){clearInterval(pTm);pTm=null}}
 else if(item.status==='wrong_car'){stt.textContent='⚠️ 车主反馈可能认错车辆';sts.textContent='请核对前挡风玻璃车牌信息或确认周边停放车辆。';pb.textContent='已结束';if(pTm){clearInterval(pTm);pTm=null}}
@@ -286,8 +335,8 @@ updUrge();
 }
 async function pollOnce(id){try{var r=await fetch('/api/status/'+encodeURIComponent(id));if(!r.ok)return;var d=await r.json();if(d&&d.ok&&d.request)renderSt(d.request)}catch(e){}}
 function enterSt(id){cid=id;fbErr=false;fc.style.display='none';stc.classList.add('show');if(pTm)clearInterval(pTm);if(uTk)clearInterval(uTk);pollOnce(id);pTm=setInterval(function(){pollOnce(id)},3000);uTk=setInterval(updUrge,1000)}
-bfb.addEventListener('click',function(){if(pTm){clearInterval(pTm);pTm=null}if(uTk){clearInterval(uTk);uTk=null}cid='';cur=null;up='';fbF=false;fbErr=false;ub.style.display='none';ftb.style.display='none';setAl(uh,'','');try{sessionStorage.removeItem(sk)}catch(e){}stc.classList.remove('show');fc.style.display='block'});
-try{var sId=sessionStorage.getItem(sk);if(sId)enterSt(sId)}catch(e){}
+bfb.addEventListener('click',function(){if(pTm){clearInterval(pTm);pTm=null}if(uTk){clearInterval(uTk);uTk=null}cid='';cur=null;up='';fbF=false;fbErr=false;sentGeo=false;ub.style.display='none';ftb.style.display='none';setAl(uh,'','');try{sessionStorage.removeItem(sk)}catch(e){}stc.classList.remove('show');fc.style.display='block'});
+try{var sId=sessionStorage.getItem(sk);if(sId){enterSt(sId)}else if(lt.checked){acquireGeo(false)}}catch(e){if(lt.checked)acquireGeo(false)}
 })();</script>
 </body>
 </html>`;

@@ -85,6 +85,7 @@ export interface NotificationContext {
   confirmUrl: string;
   isTest?: boolean;
   isUrge?: boolean;
+  isLocationUpdate?: boolean;
   allowPaidEscalation?: boolean;
 }
 
@@ -104,8 +105,14 @@ export async function buildFeishuPayload(
   feishuSecret?: string,
   timestampSec = Math.floor(Date.now() / 1000),
 ): Promise<Record<string, unknown>> {
-  const { settings, request, confirmUrl, isTest, isUrge } = ctx;
-  const titlePrefix = isTest ? '【通道测试】' : isUrge ? '【🔔二次加急】' : '';
+  const { settings, request, confirmUrl, isTest, isUrge, isLocationUpdate } = ctx;
+  const titlePrefix = isTest
+    ? '【通道测试】'
+    : isLocationUpdate
+      ? '【📍位置补充】'
+      : isUrge
+        ? '【🔔二次加急】'
+        : '';
   const headerTemplate = request.scenario === 'urgent' || isUrge ? 'red' : 'orange';
 
   const lines: string[] = [
@@ -117,10 +124,13 @@ export async function buildFeishuPayload(
         ? `✅ 已附带现场定位（GCJ-02: ${request.location.gcjLat}, ${request.location.gcjLng}${
             request.location.accuracy ? ` · ±${request.location.accuracy}m` : ''
           }）`
-        : '⚠️ 未开启定位（已通过延迟防骚扰校验）'
+        : '⚠️ 未获取到现场定位（手机未授权或地库弱信号）'
     }`,
   ];
 
+  if (isLocationUpdate) {
+    lines.push('**位置补充**：📍 扫码方设备定位已获取，请点击下方百度/高德地图查看车辆现场位置');
+  }
   if (isUrge) {
     lines.push('**状态提醒**：⏰ 扫码方等待超过阈值仍未接单，已发起二次加急强呼！');
   }
@@ -195,18 +205,28 @@ export function buildPushPlusPayload(
   topic?: string,
   channel?: PushPlusFreeChannel,
 ): Record<string, string> {
-  const { settings, request, confirmUrl, isTest, isUrge } = ctx;
-  const prefix = isTest ? '[测试] ' : isUrge ? '[二次加急] ' : '';
-  const title = `${prefix}${request.scenarioLabel} | ${settings.carTitle}`;
+  const { settings, request, confirmUrl, isTest, isUrge, isLocationUpdate } = ctx;
+  const prefix = isTest ? '[测试] ' : isLocationUpdate ? '[📍位置补充] ' : isUrge ? '[二次加急] ' : '';
+  const locTag = request.location ? ' · 📍带定位' : '';
+  const title = `${prefix}${request.scenarioLabel} | ${settings.carTitle}${locTag}`;
 
   const mdLines: string[] = [
     `### ${title}`,
     `- **车辆**：${settings.carTitle}${settings.showPlate && settings.maskedPlate ? ` (${settings.maskedPlate})` : ''}`,
     `- **场景**：${request.scenarioLabel}`,
     `- **对方留言**：${request.note || '无附加留言'}`,
-    `- **位置核验**：${request.location ? '已附带现场 GPS 定位' : '未提供定位（已延迟发送）'}`,
+    `- **现场定位**：${
+      request.location
+        ? `✅ 已附带（${
+            request.location.accuracy ? `精度 ±${request.location.accuracy}m，` : ''
+          }BD-09: ${request.location.bdLat}, ${request.location.bdLng}）`
+        : '⚠️ 未获取到定位（手机未授权或地库弱信号）'
+    }`,
   ];
 
+  if (isLocationUpdate) {
+    mdLines.push('- **位置补充**：📍 已获取到扫码方设备位置，请点击下方地图导航查看');
+  }
   if (isUrge) {
     mdLines.push('- **加急状态**：⏰ 对方等待后未见接单，已触发二次加急提醒');
   }
@@ -220,7 +240,7 @@ export function buildPushPlusPayload(
 
   if (request.location) {
     mdLines.push(
-      `🗺️ **[百度地图定位](${buildBaiduMapsUrl(request.location, settings.carTitle)})** | **[高德地图定位](${buildAmapUrl(request.location, settings.carTitle)})** | [Apple 地图](${buildAppleMapsUrl(request.location, settings.carTitle)})`,
+      `🗺️ **[百度地图查看现场位置](${buildBaiduMapsUrl(request.location, settings.carTitle)})** | **[高德地图查看位置](${buildAmapUrl(request.location, settings.carTitle)})** | [Apple 地图](${buildAppleMapsUrl(request.location, settings.carTitle)})`,
     );
   }
 
@@ -300,8 +320,8 @@ export function buildPushPlusEscalationPayload(
 }
 
 export function buildBarkPayload(ctx: NotificationContext): Record<string, unknown> {
-  const { settings, request, confirmUrl, isTest, isUrge } = ctx;
-  const prefix = isTest ? '[测试] ' : isUrge ? '[二次加急] ' : '';
+  const { settings, request, confirmUrl, isTest, isUrge, isLocationUpdate } = ctx;
+  const prefix = isTest ? '[测试] ' : isLocationUpdate ? '[📍位置补充] ' : isUrge ? '[二次加急] ' : '';
   const bodyParts = [
     request.note || '请尽快查看并确认预计到达时间',
     request.location ? '📍已带定位' : '⏳无定位',
@@ -319,10 +339,17 @@ export function buildBarkPayload(ctx: NotificationContext): Record<string, unkno
 }
 
 export function buildGenericWebhookPayload(ctx: NotificationContext): Record<string, unknown> {
-  const { settings, request, confirmUrl, isTest, isUrge } = ctx;
+  const { settings, request, confirmUrl, isTest, isUrge, isLocationUpdate } = ctx;
   return {
-    event: isTest ? 'test_notification' : isUrge ? 'move_car_urge' : 'move_car_request',
+    event: isTest
+      ? 'test_notification'
+      : isLocationUpdate
+        ? 'move_car_location_update'
+        : isUrge
+          ? 'move_car_urge'
+          : 'move_car_request',
     isUrge: Boolean(isUrge),
+    isLocationUpdate: Boolean(isLocationUpdate),
     carTitle: settings.carTitle,
     maskedPlate: settings.showPlate ? settings.maskedPlate : undefined,
     requestId: request.id,

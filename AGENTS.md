@@ -4,7 +4,7 @@
 
 ## 1. 不可突破的安全红线
 
-1. **车主手机号零暴露（Tier 1）**：严禁在代码、HTML、KV、API 响应或日志中存储或返回车主真实手机号（ESLint 已禁用 `ownerPhone / ownerMobile / realPhone / emergencyPhone` 标识符）。扫码方选填的 `requesterPhone` 仅推给车主通知与确认页，严禁在 `/api/status/:requestId` 公开返回。
+1. **车主手机号隔离与三级门禁兜底（Tier 1）**：严禁在源码、HTML、KV、`GET /api/status/:requestId` 公开轮询或日志中存储/返回车主真实手机号（ESLint 已禁用 `ownerPhone / ownerMobile / realPhone / emergencyPhone` 标识符）。扫码方选填的 `requesterPhone` 仅推给车主通知与确认页；若配置了 `FALLBACK_OWNER_CONTACT` Secret，仅允许在 `POST /api/fallback-contact` 满足「后台开启 + 仍处于 `pending` + 已完成 `60s` 二次加急叫醒（`urgedAt`）+ 叫醒后满 `fallbackAfterUrgeSeconds`（默认 `300s` / 5 分钟）无反馈 + 未被拉黑」全部条件后单次返回并记录审计时间 `fallbackUnlockedAt`。
 2. **隐藏根路径与密钥路由**：`/` 及未知路径必须返回无车辆特征的极简 `404`；扫码页仅在 `/c/:plateToken` 提供，且 `/admin` 轮换密钥后旧链接必须立即 `404`。
 3. **零外链与弱网体积预算**：`/c/:plateToken` 必须保持 **零外部 CDN 请求** 且 UTF-8 大小 **`< 25 KB`**，适配北京地下车库弱信号与严格 CSP。
 4. **CSRF、请求体上限与防爆破**：

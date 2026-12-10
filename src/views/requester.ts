@@ -245,6 +245,7 @@ textarea{resize:none;height:74px;margin-top:12px}
       <div class="reply-box" id="replyBox"></div>
     </div>
     <button type="button" id="urgeBtn" class="btn-main" style="display:none"></button>
+    <a id="fallbackTelBtn" class="btn-main" style="display:none;text-align:center;text-decoration:none;background:linear-gradient(135deg,#10b981,#059669);color:#052e16" href="#"></a>
     <div id="urgeHint" class="alert"></div>
     <button type="button" id="backFormBtn" class="btn-ghost">返回重新留言</button>
   </section>
@@ -266,6 +267,8 @@ textarea{resize:none;height:74px;margin-top:12px}
   var currentRequestId = '';
   var latestItem = null;
   var urgeBusy = false;
+  var unlockedPhone = '';
+  var fallbackFetching = false;
   var storageKey = 'i8_req_' + PLATE_TOKEN;
 
   var pills = document.querySelectorAll('#scenarioGroup .pill');
@@ -282,6 +285,7 @@ textarea{resize:none;height:74px;margin-top:12px}
   var replyBox = document.getElementById('replyBox');
   var pollBadge = document.getElementById('pollBadge');
   var urgeBtn = document.getElementById('urgeBtn');
+  var fallbackTelBtn = document.getElementById('fallbackTelBtn');
   var urgeHint = document.getElementById('urgeHint');
   var backFormBtn = document.getElementById('backFormBtn');
 
@@ -435,18 +439,73 @@ textarea{resize:none;height:74px;margin-top:12px}
     urgeHint.textContent = msg;
   }
 
+  async function fetchFallbackContact() {
+    if (!currentRequestId || fallbackFetching || unlockedPhone) return;
+    fallbackFetching = true;
+    try {
+      var res = await fetch('/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId: currentRequestId, plateToken: PLATE_TOKEN })
+      });
+      var data = await res.json();
+      if (res.ok && data && data.ok && data.contactPhone) {
+        unlockedPhone = data.contactPhone;
+        updateUrgeUi();
+        return;
+      }
+      urgeBtn.style.display = 'block';
+      urgeBtn.disabled = false;
+      urgeBtn.textContent = '☎️ 点击获取车主应急联系电话';
+      if (data && data.message) showUrgeHint(data.message, res.status === 425 ? 'info' : 'err');
+    } catch (e) {
+      urgeBtn.style.display = 'block';
+      urgeBtn.disabled = false;
+      urgeBtn.textContent = '☎️ 点击获取车主应急联系电话';
+      showUrgeHint('网络异常，请点击按钮重试获取应急电话', 'err');
+    } finally {
+      fallbackFetching = false;
+    }
+  }
+
   function updateUrgeUi() {
     if (!latestItem || latestItem.status !== 'pending') {
       urgeBtn.style.display = 'none';
+      fallbackTelBtn.style.display = 'none';
+      unlockedPhone = '';
       showUrgeHint('', '');
       if (urgeTicker) { clearInterval(urgeTicker); urgeTicker = null; }
       return;
     }
     if (latestItem.urgedAt) {
+      if (unlockedPhone) {
+        urgeBtn.style.display = 'none';
+        fallbackTelBtn.style.display = 'block';
+        fallbackTelBtn.href = 'tel:' + unlockedPhone;
+        fallbackTelBtn.textContent = '📞 车主暂未响应 · 点击直接拨打车主电话：' + unlockedPhone;
+        showUrgeHint('电话叫醒已满等待时限仍未收到回执，已为您解锁车主应急电话', 'info');
+        return;
+      }
+      fallbackTelBtn.style.display = 'none';
+      if (latestItem.fallbackUnlockAt) {
+        var fbLeft = Math.max(0, Math.ceil((latestItem.fallbackUnlockAt - Date.now()) / 1000));
+        if (fbLeft > 0) {
+          urgeBtn.style.display = 'none';
+          var mins = Math.floor(fbLeft / 60);
+          var secs = fbLeft % 60;
+          var fmt = (mins > 0 ? mins + '分' : '') + (secs < 10 && mins > 0 ? '0' : '') + secs + '秒';
+          showUrgeHint('✅ 已发起二次加急强呼 · 若 ' + fmt + ' 内仍无反馈，将自动为您提供车主手机号', 'info');
+        } else if (!fallbackFetching) {
+          urgeBtn.style.display = 'none';
+          fetchFallbackContact();
+        }
+        return;
+      }
       urgeBtn.style.display = 'none';
       showUrgeHint('✅ 已为您发起二次加急强呼（含电话/强提醒通道），请稍候车主赶来', 'info');
       return;
     }
+    fallbackTelBtn.style.display = 'none';
     var remain = Math.max(0, URGE_AFTER_SEC - Math.floor((Date.now() - latestItem.createdAt) / 1000));
     urgeBtn.style.display = 'block';
     if (remain > 0) {
@@ -460,6 +519,10 @@ textarea{resize:none;height:74px;margin-top:12px}
 
   urgeBtn.addEventListener('click', async function() {
     if (!currentRequestId || urgeBusy) return;
+    if (latestItem && latestItem.urgedAt && !unlockedPhone) {
+      await fetchFallbackContact();
+      return;
+    }
     urgeBusy = true;
     urgeBtn.disabled = true;
     urgeBtn.textContent = '正在发起二次加急强呼...';
@@ -545,7 +608,10 @@ textarea{resize:none;height:74px;margin-top:12px}
     if (urgeTicker) { clearInterval(urgeTicker); urgeTicker = null; }
     currentRequestId = '';
     latestItem = null;
+    unlockedPhone = '';
+    fallbackFetching = false;
     urgeBtn.style.display = 'none';
+    fallbackTelBtn.style.display = 'none';
     showUrgeHint('', '');
     try { sessionStorage.removeItem(storageKey); } catch (e) {}
     statusCard.classList.remove('show');

@@ -43,11 +43,17 @@ export function normalizeSettings(raw: CarSettings): CarSettings {
     typeof raw.urgeAfterSeconds === 'number' && Number.isFinite(raw.urgeAfterSeconds)
       ? Math.min(300, Math.max(30, Math.round(raw.urgeAfterSeconds)))
       : 60;
+  const fallbackSec =
+    typeof raw.fallbackAfterUrgeSeconds === 'number' && Number.isFinite(raw.fallbackAfterUrgeSeconds)
+      ? Math.min(1800, Math.max(60, Math.round(raw.fallbackAfterUrgeSeconds)))
+      : 300;
   return {
     ...raw,
     pushplusChannels: sanitizePushPlusChannels(raw.pushplusChannels),
     urgeAfterSeconds: urgeSec,
     escalationMode: sanitizeEscalationMode(raw.escalationMode),
+    fallbackPhoneEnabled: typeof raw.fallbackPhoneEnabled === 'boolean' ? raw.fallbackPhoneEnabled : true,
+    fallbackAfterUrgeSeconds: fallbackSec,
   };
 }
 
@@ -148,6 +154,8 @@ export async function getOrInitSettings(env: Env, now = Date.now()): Promise<Car
     pushplusChannels: ['wechat'],
     urgeAfterSeconds: 60,
     escalationMode: 'voice',
+    fallbackPhoneEnabled: true,
+    fallbackAfterUrgeSeconds: 300,
     plateToken: defaultToken,
     updatedAt: now,
   };
@@ -213,7 +221,14 @@ export async function listRecentRequests(kv: KVNamespace, limit = 20): Promise<M
   return records.filter((r): r is MoveRequestRecord => Boolean(r));
 }
 
-export function toPublicRequestStatus(record: MoveRequestRecord): PublicRequestStatus {
+export function toPublicRequestStatus(
+  record: MoveRequestRecord,
+  options?: { fallbackAvailable?: boolean; fallbackAfterUrgeSeconds?: number },
+): PublicRequestStatus {
+  const fallbackUnlockAt =
+    options?.fallbackAvailable && record.status === 'pending' && typeof record.urgedAt === 'number'
+      ? record.urgedAt + (options.fallbackAfterUrgeSeconds ?? 300) * 1000
+      : undefined;
   return {
     id: record.id,
     status: record.status,
@@ -227,5 +242,6 @@ export function toPublicRequestStatus(record: MoveRequestRecord): PublicRequestS
     claimedAt: record.claimedAt,
     completedAt: record.completedAt,
     ...(record.urgedAt ? { urgedAt: record.urgedAt } : {}),
+    ...(fallbackUnlockAt ? { fallbackUnlockAt } : {}),
   };
 }

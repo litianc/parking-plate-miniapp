@@ -504,6 +504,8 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
       pushplusChannels: ['wechat' as const],
       urgeAfterSeconds: 60,
       escalationMode: 'voice' as const,
+      fallbackPhoneEnabled: true,
+      fallbackAfterUrgeSeconds: 300,
       plateToken: 'i8_tok_123',
       updatedAt: Date.now(),
     };
@@ -959,5 +961,173 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
         expect(sentPayloads.some((p) => p.channel === 'app')).toBe(true);
       }
     }
+  });
+
+  it('10. Stage 3 fallback contact: unlocks owner phone 5 minutes after urge if still pending', async () => {
+    const { env, kv } = createTestEnv({ FALLBACK_OWNER_CONTACT: '13501018888' });
+    const ctx = createExecutionContext();
+
+    // Stage 1 (t=0): Create request
+    const createRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.55.1',
+          'user-agent': 'FallbackFlowUA',
+        },
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          note: '挡住通道',
+          lat: 39.9087,
+          lng: 116.3975,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(createRes.status).toBe(200);
+    const { requestId } = await createRes.json<{ requestId: string }>();
+
+    // Calling fallback-contact BEFORE urge -> 403 URGE_REQUIRED_FIRST
+    const beforeUrgeRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(beforeUrgeRes.status).toBe(403);
+    expect((await beforeUrgeRes.json<{ code: string }>()).code).toBe('URGE_REQUIRED_FIRST');
+
+    // Stage 2 (t=61s): Trigger urge (phone wakeup)
+    vi.advanceTimersByTime(61 * 1000);
+    const urgeRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/urge', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(urgeRes.status).toBe(200);
+    const urgeData = await urgeRes.json<{
+      urgedAt: number;
+      request: { fallbackUnlockAt?: number };
+    }>();
+    expect(urgeData.request.fallbackUnlockAt).toBe(urgeData.urgedAt + 300_000);
+
+    // Passive GET /api/status still NEVER returns the phone number
+    const statusText = await (
+      await worker.fetch(new Request(`https://car.litianc.cn/api/status/${requestId}`), env, ctx)
+    ).text();
+    expect(statusText).not.toContain('13501018888');
+
+    // At t = 61s + 120s (only 2 minutes after urge) -> 425 FALLBACK_TOO_EARLY
+    vi.advanceTimersByTime(120 * 1000);
+    const earlyFallback = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(earlyFallback.status).toBe(425);
+    const earlyFbJson = await earlyFallback.json<{ code: string; waitSeconds: number }>();
+    expect(earlyFbJson.code).toBe('FALLBACK_TOO_EARLY');
+    expect(earlyFbJson.waitSeconds).toBe(180);
+
+    // At t = 61s + 301s (5 minutes after urge, still pending) -> 200 unlocks contactPhone
+    vi.advanceTimersByTime(181 * 1000);
+    const unlockRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(unlockRes.status).toBe(200);
+    const unlockJson = await unlockRes.json<{
+      ok: boolean;
+      contactPhone: string;
+      unlockedAt: number;
+    }>();
+    expect(unlockJson.ok).toBe(true);
+    expect(unlockJson.contactPhone).toBe('13501018888');
+
+    // KV record tracks fallbackUnlockedAt for audit, while KV STILL never stores raw phone number
+    const stored = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${requestId}`, 'json'))!;
+    expect(stored.fallbackUnlockedAt).toBe(unlockJson.unlockedAt);
+    for (const v of kv.dumpAllValues()) {
+      expect(v).not.toContain('13501018888');
+    }
+
+    // Once owner claims -> /api/fallback-contact immediately blocks with 409 ALREADY_HANDLED
+    await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          token: stored.confirmToken,
+          action: 'claim',
+          claimedBy: '车主',
+          eta: '马上到',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    const afterClaimFallback = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(afterClaimFallback.status).toBe(409);
+
+    // Also test admin disabling fallbackPhoneEnabled blocks un-claimed requests
+    const loginRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: env.ADMIN_PASSWORD }),
+      }),
+      env,
+      ctx,
+    );
+    const adminCookie = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+    await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/settings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ fallbackPhoneEnabled: false }),
+      }),
+      env,
+      ctx,
+    );
+
+    const disabledFallback = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(disabledFallback.status).toBe(403);
+    expect((await disabledFallback.json<{ code: string }>()).code).toBe('FALLBACK_DISABLED');
   });
 });

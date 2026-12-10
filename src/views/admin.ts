@@ -17,6 +17,7 @@ export interface AdminChannelStatus {
   pushplusTopic: boolean;
   bark: boolean;
   webhook: boolean;
+  fallbackContactMasked?: string;
 }
 
 export function renderAdminLoginPage(hasPasswordConfigured: boolean): string {
@@ -347,6 +348,7 @@ th{color:var(--sub);font-weight:600}
             ${channelPill(channels.pushplus, 'PushPlus 微信', channels.pushplusTopic ? '群组广播' : '')}
             ${channelPill(channels.bark, 'Bark')}
             ${channelPill(channels.webhook, '通用 Webhook')}
+            ${channelPill(Boolean(channels.fallbackContactMasked), '5分钟超时兜底电话', channels.fallbackContactMasked || '未配 Secret')}
           </div>
           <div class="btn-row" style="margin-top:12px">
             <button type="button" class="btn btn-emerald" id="testNotifyBtn">🔔 一键发送测试通知</button>
@@ -451,6 +453,17 @@ th{color:var(--sub);font-weight:600}
               注：语音/短信均在 PushPlus 官网侧托管呼叫，本 Worker 仍零存储车主手机号；需在 PushPlus 绑定本人手机号并备少量积分（可将 0592-3391712 存入通讯录防拦截），每日付费加急上限 8 次。
             </div>
           </div>
+          <label class="chk-row">
+            <input type="checkbox" id="f_fallbackEnabled"${settings.fallbackPhoneEnabled ? ' checked' : ''}>
+            <span>启用“电话叫醒后超时无反馈，向对方提供车主应急手机号”</span>
+          </label>
+          <div class="field">
+            <label>电话叫醒后等待解锁时间（秒，默认 300 秒 = 5 分钟）</label>
+            <input type="number" id="f_fallbackSec" min="60" max="1800" value="${settings.fallbackAfterUrgeSeconds}">
+            <div style="font-size:11.5px;color:var(--sub);margin-top:4px">
+              需通过 <code>npx wrangler secret put FALLBACK_OWNER_CONTACT</code> 注入号码方生效，绝不落盘 KV。
+            </div>
+          </div>
           <button type="submit" class="btn btn-gold" style="width:100%">💾 保存车辆与防骚扰设置</button>
           <div id="settingsToast" class="toast"></div>
         </form>
@@ -526,7 +539,7 @@ th{color:var(--sub);font-weight:600}
                         <td>${r.requesterPhone ? escapeHtml(r.requesterPhone) : '-'}</td>
                         <td>${escapeHtml(r.status)}${
                           r.claimedBy ? ` · ${escapeHtml(r.claimedBy)} (${escapeHtml(r.eta || '')})` : ''
-                        }</td>
+                        }${r.fallbackUnlockedAt ? ' <span style="color:#fcd34d">(已解锁应急电话)</span>' : ''}</td>
                         <td><code>${escapeHtml(r.deviceHash.slice(0, 10))}</code></td>
                         <td><button type="button" class="btn btn-danger js-block-dev" data-hash="${escapeHtml(
                           r.deviceHash,
@@ -941,7 +954,9 @@ th{color:var(--sub);font-weight:600}
       dailyLimit: Number(document.getElementById('f_dailyLimit').value),
       urgeAfterSeconds: Number(document.getElementById('f_urgeAfter').value),
       pushplusChannels: selectedPpChannels,
-      escalationMode: document.getElementById('f_escalationMode').value
+      escalationMode: document.getElementById('f_escalationMode').value,
+      fallbackPhoneEnabled: document.getElementById('f_fallbackEnabled').checked,
+      fallbackAfterUrgeSeconds: Number(document.getElementById('f_fallbackSec').value)
     };
     var res = await fetch('/api/admin/settings', {
       method: 'POST',

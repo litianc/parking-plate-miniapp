@@ -9,6 +9,7 @@ export interface Env {
   PUSHPLUS_TOPIC?: string;
   BARK_URL?: string;
   GENERIC_WEBHOOK_URL?: string;
+  FALLBACK_OWNER_CONTACT?: string;
 }
 
 export type OwnerMode = 'active' | 'quick_back' | 'dnd';
@@ -52,6 +53,8 @@ export interface CarSettings {
   pushplusChannels: PushPlusFreeChannel[];
   urgeAfterSeconds: number;
   escalationMode: PushPlusEscalationMode;
+  fallbackPhoneEnabled: boolean;
+  fallbackAfterUrgeSeconds: number;
   plateToken: string;
   updatedAt: number;
 }
@@ -105,6 +108,7 @@ export interface MoveRequestRecord {
   completedAt?: number;
   urgedAt?: number;
   urgeCount?: number;
+  fallbackUnlockedAt?: number;
   notifyResults?: NotifyChannelResult[];
 }
 
@@ -121,6 +125,7 @@ export interface PublicRequestStatus {
   claimedAt?: number;
   completedAt?: number;
   urgedAt?: number;
+  fallbackUnlockAt?: number;
 }
 
 export interface BlockedDeviceRecord {

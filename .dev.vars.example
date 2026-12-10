@@ -27,3 +27,7 @@ BARK_URL=
 
 # 4. 可选：通用 JSON Webhook（兼容企业微信/钉钉/n8n/自建网关）
 GENERIC_WEBHOOK_URL=
+
+# 5. 可选：电话叫醒后超时无反馈的应急兜底联系电话（仅存 Cloudflare Secret，绝不入 KV 或前端源码）
+# 仅在扫码方已发起二次加急叫醒且满设定等待时长（默认 300 秒 / 5 分钟）车主仍未接单时，按开关解锁给本次扫码方
+FALLBACK_OWNER_CONTACT=

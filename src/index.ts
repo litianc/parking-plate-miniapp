@@ -145,6 +145,22 @@ function isValidEscalationMode(val: unknown): val is PushPlusEscalationMode {
   return typeof val === 'string' && (PUSHPLUS_ESCALATION_MODES as readonly string[]).includes(val);
 }
 
+function maskContactForAdmin(raw?: string): string | undefined {
+  const s = raw?.trim();
+  if (!s) return undefined;
+  if (s.length >= 7) {
+    return `${s.slice(0, 3)}****${s.slice(-4)}`;
+  }
+  return '已配置';
+}
+
+function publicStatusFor(env: Env, settings: CarSettings, record: MoveRequestRecord) {
+  return toPublicRequestStatus(record, {
+    fallbackAvailable: Boolean(env.FALLBACK_OWNER_CONTACT?.trim()) && settings.fallbackPhoneEnabled,
+    fallbackAfterUrgeSeconds: settings.fallbackAfterUrgeSeconds,
+  });
+}
+
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -446,20 +462,126 @@ export default {
           ok: true,
           urgedAt: now,
           paidEscalationTriggered: allowPaidEscalation,
-          request: toPublicRequestStatus(record),
+          request: publicStatusFor(env, settings, record),
+        });
+      }
+
+      // 3c. Stage 3: Unlock owner fallback contact 5 minutes after urge if still pending: POST /api/fallback-contact
+      if (method === 'POST' && pathname === '/api/fallback-contact') {
+        const parsed = await readBoundedJsonBody<{ requestId?: unknown; plateToken?: unknown }>(request);
+        if (!parsed.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: parsed.code, message: parsed.message },
+            parsed.status,
+          );
+        }
+
+        const { requestId, plateToken } = parsed.data;
+        if (
+          typeof requestId !== 'string' ||
+          typeof plateToken !== 'string' ||
+          !requestId ||
+          !plateToken ||
+          plateToken.length > 128
+        ) {
+          return jsonResponse(request.url, { ok: false, message: '请求参数不完整' }, 400);
+        }
+
+        const settings = await getOrInitSettings(env);
+        const validPlate = await constantTimeEqualStrings(plateToken, settings.plateToken);
+        if (!validPlate) {
+          return jsonResponse(request.url, { ok: false, message: '码牌链接不存在或已失效' }, 404);
+        }
+
+        const deviceHash = await computeDeviceHash(request);
+        if (await isDeviceBlocked(env.MOVE_CAR_KV, deviceHash)) {
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'BLOCKED',
+              message: '该设备已被车主限制发送提醒，如有误判请联系现场物业协助。',
+            },
+            403,
+          );
+        }
+
+        const fallbackContact = env.FALLBACK_OWNER_CONTACT?.trim() || '';
+        if (!settings.fallbackPhoneEnabled || !fallbackContact) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'FALLBACK_DISABLED', message: '车主暂未开启超时应急电话兜底' },
+            403,
+          );
+        }
+
+        const record = await getRequestRecord(env.MOVE_CAR_KV, requestId);
+        if (!record) {
+          return jsonResponse(request.url, { ok: false, message: '请求记录不存在或已过期' }, 404);
+        }
+
+        if (record.status !== 'pending') {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'ALREADY_HANDLED', message: '车主已接单或处理完成，无需应急电话' },
+            409,
+          );
+        }
+
+        if (typeof record.urgedAt !== 'number') {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'URGE_REQUIRED_FIRST', message: '请先发起二次加急叫醒车主，超时无反馈后再试' },
+            403,
+          );
+        }
+
+        const now = Date.now();
+        const fallbackDelaySec = Math.max(60, settings.fallbackAfterUrgeSeconds);
+        const requiredMs = fallbackDelaySec * 1000 - 2000;
+        const elapsedMs = now - record.urgedAt;
+        if (elapsedMs < requiredMs) {
+          const waitSeconds = Math.max(1, Math.ceil((fallbackDelaySec * 1000 - elapsedMs) / 1000));
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'FALLBACK_TOO_EARLY',
+              waitSeconds,
+              message: `电话叫醒后还需等待 ${waitSeconds} 秒无反馈才可解锁应急电话`,
+            },
+            425,
+          );
+        }
+
+        if (!record.fallbackUnlockedAt) {
+          record.fallbackUnlockedAt = now;
+          record.updatedAt = now;
+          await updateRequestRecord(env.MOVE_CAR_KV, record);
+        }
+
+        return jsonResponse(request.url, {
+          ok: true,
+          contactPhone: fallbackContact,
+          unlockedAt: record.fallbackUnlockedAt,
+          request: publicStatusFor(env, settings, record),
         });
       }
 
       // 4. Requester live status polling: GET /api/status/:requestId
       if (method === 'GET' && pathname.startsWith('/api/status/')) {
         const requestId = decodeURIComponent(pathname.slice('/api/status/'.length));
-        const record = await getRequestRecord(env.MOVE_CAR_KV, requestId);
+        const [record, settings] = await Promise.all([
+          getRequestRecord(env.MOVE_CAR_KV, requestId),
+          getOrInitSettings(env),
+        ]);
         if (!record) {
           return jsonResponse(request.url, { ok: false, message: '请求不存在或已过期' }, 404);
         }
         return jsonResponse(request.url, {
           ok: true,
-          request: toPublicRequestStatus(record),
+          request: publicStatusFor(env, settings, record),
         });
       }
 
@@ -606,6 +728,7 @@ export default {
               pushplusTopic: Boolean(env.PUSHPLUS_TOPIC?.trim()),
               bark: Boolean(env.BARK_URL?.trim()),
               webhook: Boolean(env.GENERIC_WEBHOOK_URL?.trim()),
+              fallbackContactMasked: maskContactForAdmin(env.FALLBACK_OWNER_CONTACT),
             },
             recentRequests,
             blockedDevices,
@@ -723,6 +846,16 @@ export default {
             escalationMode: isValidEscalationMode(body.escalationMode)
               ? body.escalationMode
               : current.escalationMode,
+            fallbackPhoneEnabled:
+              typeof body.fallbackPhoneEnabled === 'boolean'
+                ? body.fallbackPhoneEnabled
+                : current.fallbackPhoneEnabled,
+            fallbackAfterUrgeSeconds: clampInt(
+              body.fallbackAfterUrgeSeconds,
+              60,
+              1800,
+              current.fallbackAfterUrgeSeconds,
+            ),
             updatedAt: Date.now(),
           };
           await saveSettings(env.MOVE_CAR_KV, updated);

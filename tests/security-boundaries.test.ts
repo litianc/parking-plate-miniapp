@@ -130,6 +130,21 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       ctx,
     );
     expect(evilUrgeRes.status).toBe(403);
+
+    // 1f. POST /api/fallback-contact with cross-origin MUST be rejected with 403
+    const evilFallbackRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://evil-attacker.example.com',
+        },
+        body: JSON.stringify({ requestId: 'req_test', plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(evilFallbackRes.status).toBe(403);
   });
 
   it('2. 请求体边界防护：拦截非 JSON Content-Type (415)、超大请求体 DoS (413) 与非法 HTTP 方法 (405)', async () => {
@@ -360,6 +375,8 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
         pushplusChannels: ['wechat'],
         urgeAfterSeconds: 60,
         escalationMode: 'voice',
+        fallbackPhoneEnabled: true,
+        fallbackAfterUrgeSeconds: 300,
         plateToken: 'tok',
         updatedAt: Date.now(),
       },
@@ -384,9 +401,15 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
   });
 
   it('6. 公开 DTO 字段白名单与 KV 零明文 IP + 强制 TTL 生命周期契约', async () => {
-    const { env, kv } = createTestEnv();
+    const { env, kv } = createTestEnv({ FALLBACK_OWNER_CONTACT: '13512349999' });
     const ctx = createExecutionContext();
     const rawClientIp = '114.247.199.88';
+
+    // Public scan HTML and passive status polling MUST NEVER contain FALLBACK_OWNER_CONTACT
+    const scanHtml = await (
+      await worker.fetch(new Request(`https://car.litianc.cn/c/${env.DEFAULT_PLATE_TOKEN}`), env, ctx)
+    ).text();
+    expect(scanHtml).not.toContain('13512349999');
 
     const notifyRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/notify', {
@@ -436,14 +459,21 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       'claimedAt',
       'completedAt',
       'urgedAt',
+      'fallbackUnlockAt',
     ]);
     for (const key of Object.keys(publicDto)) {
       expect(allowedKeys.has(key)).toBe(true);
     }
     expect('confirmToken' in publicDto).toBe(false);
     expect('requesterPhone' in publicDto).toBe(false);
+    expect('contactPhone' in publicDto).toBe(false);
     expect('location' in publicDto).toBe(false);
     expect('deviceHash' in publicDto).toBe(false);
+
+    const statusJsonText = await (
+      await worker.fetch(new Request(`https://car.litianc.cn/api/status/${requestId}`), env, ctx)
+    ).text();
+    expect(statusJsonText).not.toContain('13512349999');
   });
 
   it('7. 安全响应头矩阵与代码库静态零密钥契约检查', async () => {

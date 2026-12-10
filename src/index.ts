@@ -155,8 +155,10 @@ function maskContactForAdmin(raw?: string): string | undefined {
 }
 
 function publicStatusFor(env: Env, settings: CarSettings, record: MoveRequestRecord) {
+  const contactConfigured = Boolean(env.FALLBACK_OWNER_CONTACT?.trim());
   return toPublicRequestStatus(record, {
-    fallbackAvailable: Boolean(env.FALLBACK_OWNER_CONTACT?.trim()) && settings.fallbackPhoneEnabled,
+    contactConfigured,
+    fallbackAvailable: contactConfigured && settings.fallbackPhoneEnabled,
     fallbackAfterUrgeSeconds: settings.fallbackAfterUrgeSeconds,
   });
 }
@@ -611,10 +613,10 @@ export default {
         }
 
         const fallbackContact = env.FALLBACK_OWNER_CONTACT?.trim() || '';
-        if (!settings.fallbackPhoneEnabled || !fallbackContact) {
+        if (!fallbackContact) {
           return jsonResponse(
             request.url,
-            { ok: false, code: 'FALLBACK_DISABLED', message: '车主暂未开启超时应急电话兜底' },
+            { ok: false, code: 'FALLBACK_DISABLED', message: '车主暂未配置应急联系电话' },
             403,
           );
         }
@@ -622,6 +624,30 @@ export default {
         const record = await getRequestRecord(env.MOVE_CAR_KV, requestId);
         if (!record) {
           return jsonResponse(request.url, { ok: false, message: '请求记录不存在或已过期' }, 404);
+        }
+
+        const now = Date.now();
+        if (record.status === 'claimed' && record.contactSharedByOwner === true) {
+          if (!record.fallbackUnlockedAt) {
+            record.fallbackUnlockedAt = now;
+            record.updatedAt = now;
+            await updateRequestRecord(env.MOVE_CAR_KV, record);
+          }
+          return jsonResponse(request.url, {
+            ok: true,
+            contactPhone: fallbackContact,
+            sharedByOwner: true,
+            unlockedAt: record.fallbackUnlockedAt,
+            request: publicStatusFor(env, settings, record),
+          });
+        }
+
+        if (!settings.fallbackPhoneEnabled) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'FALLBACK_DISABLED', message: '车主暂未开启超时应急电话兜底' },
+            403,
+          );
         }
 
         if (record.status !== 'pending') {
@@ -640,7 +666,6 @@ export default {
           );
         }
 
-        const now = Date.now();
         const fallbackDelaySec = Math.max(30, settings.fallbackAfterUrgeSeconds);
         const requiredMs = fallbackDelaySec * 1000 - 2000;
         const elapsedMs = now - record.urgedAt;
@@ -667,6 +692,7 @@ export default {
         return jsonResponse(request.url, {
           ok: true,
           contactPhone: fallbackContact,
+          sharedByOwner: false,
           unlockedAt: record.fallbackUnlockedAt,
           request: publicStatusFor(env, settings, record),
         });
@@ -704,7 +730,10 @@ export default {
           return htmlResponse(request.url, renderMinimal404Html(), 404);
         }
         const settings = await getOrInitSettings(env);
-        return htmlResponse(request.url, renderOwnerConfirmPage(settings, record, token));
+        return htmlResponse(
+          request.url,
+          renderOwnerConfirmPage(settings, record, token, maskContactForAdmin(env.FALLBACK_OWNER_CONTACT)),
+        );
       }
 
       // 6. Owner / Family response API: POST /api/owner/respond
@@ -716,6 +745,7 @@ export default {
           claimedBy?: unknown;
           eta?: unknown;
           ownerReply?: unknown;
+          shareContact?: unknown;
           reason?: unknown;
         }>(request);
 
@@ -748,6 +778,7 @@ export default {
           return jsonResponse(request.url, { ok: false, message: '确认链接凭证无效' }, 403);
         }
 
+        const settings = await getOrInitSettings(env);
         const now = Date.now();
         let message = '操作已保存';
         let previousClaimedBy: ResponderRole | undefined;
@@ -759,31 +790,38 @@ export default {
           const responder: ResponderRole = body.claimedBy === '家人' ? '家人' : '车主';
           const eta = sanitizeSingleLineText(body.eta, 24) || '约 3 分钟';
           const reply = sanitizeSingleLineText(body.ownerReply, 120);
+          const hasConfiguredContact = Boolean(env.FALLBACK_OWNER_CONTACT?.trim());
 
           record.status = 'claimed';
           record.claimedBy = responder;
           record.eta = eta;
           record.ownerReply = reply;
+          if (typeof body.shareContact === 'boolean') {
+            record.contactSharedByOwner = body.shareContact && hasConfiguredContact;
+          }
           record.claimedAt = record.claimedAt || now;
           record.updatedAt = now;
           await updateRequestRecord(env.MOVE_CAR_KV, record);
 
+          const sharedNote = record.contactSharedByOwner ? '（已同步开放您的联系电话供对方直拨）' : '';
           message =
             previousClaimedBy && previousClaimedBy !== responder
-              ? `已更新接单（注意：此前 ${previousClaimedBy} 已接单，避免重复下楼）`
-              : `✅ ${responder}接单成功，扫码方已实时看到预计 ${eta}`;
+              ? `已更新接单（注意：此前 ${previousClaimedBy} 已接单，避免重复下楼）${sharedNote}`
+              : `✅ ${responder}接单成功，扫码方已实时看到预计 ${eta}${sharedNote}`;
         } else if (body.action === 'complete') {
           const reply = sanitizeSingleLineText(body.ownerReply, 120);
           if (reply) {
             record.ownerReply = reply;
           }
           record.status = 'completed';
+          record.contactSharedByOwner = false;
           record.completedAt = now;
           record.updatedAt = now;
           await updateRequestRecord(env.MOVE_CAR_KV, record);
           message = '✅ 已标记挪车完成，扫码方页面已同步结束';
         } else if (body.action === 'wrong_car') {
           record.status = 'wrong_car';
+          record.contactSharedByOwner = false;
           record.updatedAt = now;
           await updateRequestRecord(env.MOVE_CAR_KV, record);
           message = '⚠️ 已提示扫码方核对车牌与周边车辆';
@@ -799,7 +837,7 @@ export default {
           ok: true,
           message,
           previousClaimedBy,
-          request: toPublicRequestStatus(record),
+          request: publicStatusFor(env, settings, record),
         });
       }
 

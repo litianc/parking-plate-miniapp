@@ -291,6 +291,13 @@ if(data&&data.message)setAl(uh,data.message,res.status===425?'info':'err');
 }catch(e){fbErr=true;ub.style.display='block';ub.disabled=false;ub.textContent='☎️ 点击获取车主应急联系电话';setAl(uh,'网络异常，请点击按钮重试获取应急电话','err')}finally{fbF=false}
 }
 function updUrge(){
+if(cur&&cur.status==='claimed'&&cur.contactShared){
+sbx.style.display='none';
+if(up){ub.style.display='none';ftb.style.display='block';ftb.href='tel:'+up;ftb.textContent='📞 车主已提供联系电话 · 点击直接拨打：'+up;setAl(uh,'车主已接单并主动向您开放直拨电话，如情况紧急可直接联系','info')}
+else if(fbErr){ftb.style.display='none';ub.style.display='block';ub.disabled=false;ub.textContent='☎️ 点击获取车主联系电话'}
+else if(!fbF){ub.style.display='none';ftb.style.display='none';fetchFb()}
+return;
+}
 if(!cur||cur.status!=='pending'){sbx.style.display='none';ub.style.display='none';ftb.style.display='none';up='';fbErr=false;setAl(uh,'','');if(uTk){clearInterval(uTk);uTk=null}return}
 sbx.style.display='grid';
 setSt(s1,'done','✅ 第 1 步：已于 '+fClk(cur.createdAt)+' 推送车主随身设备（通常 30 秒内接单）');
@@ -317,7 +324,7 @@ else if(!uBsy){setSt(s2,'active','👉 第 2 步：已满 '+URGE_AFTER_SEC+' 秒
 }
 ub.addEventListener('click',async function(){
 if(!cid||uBsy)return;
-if(cur&&cur.urgedAt&&!up){fbErr=false;await fetchFb();return}
+if(cur&&(cur.urgedAt||(cur.status==='claimed'&&cur.contactShared))&&!up){fbErr=false;await fetchFb();return}
 uBsy=true;ub.disabled=true;ub.textContent='正在发起语音电话直呼...';setAl(uh,'','');
 try{
 var res=await fetch('/api/urge',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({requestId:cid,plateToken:PT})});

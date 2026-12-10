@@ -108,6 +108,7 @@ export interface MoveRequestRecord {
   completedAt?: number;
   urgedAt?: number;
   urgeCount?: number;
+  contactSharedByOwner?: boolean;
   fallbackUnlockedAt?: number;
   notifyResults?: NotifyChannelResult[];
 }
@@ -125,6 +126,7 @@ export interface PublicRequestStatus {
   claimedAt?: number;
   completedAt?: number;
   urgedAt?: number;
+  contactShared?: boolean;
   fallbackUnlockAt?: number;
 }
 

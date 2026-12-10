@@ -546,7 +546,13 @@ th{color:var(--sub);font-weight:600}
                         <td>${r.requesterPhone ? escapeHtml(r.requesterPhone) : '-'}</td>
                         <td>${escapeHtml(r.status)}${
                           r.claimedBy ? ` · ${escapeHtml(r.claimedBy)} (${escapeHtml(r.eta || '')})` : ''
-                        }${r.fallbackUnlockedAt ? ' <span style="color:#fcd34d">(已解锁应急电话)</span>' : ''}</td>
+                        }${
+                          r.contactSharedByOwner
+                            ? ' <span style="color:#6ee7b7">(已主动开放电话)</span>'
+                            : r.fallbackUnlockedAt
+                              ? ' <span style="color:#fcd34d">(已解锁应急电话)</span>'
+                              : ''
+                        }</td>
                         <td><code>${escapeHtml(r.deviceHash.slice(0, 10))}</code></td>
                         <td><button type="button" class="btn btn-danger js-block-dev" data-hash="${escapeHtml(
                           r.deviceHash,

@@ -223,8 +223,16 @@ export async function listRecentRequests(kv: KVNamespace, limit = 20): Promise<M
 
 export function toPublicRequestStatus(
   record: MoveRequestRecord,
-  options?: { fallbackAvailable?: boolean; fallbackAfterUrgeSeconds?: number },
+  options?: {
+    contactConfigured?: boolean;
+    fallbackAvailable?: boolean;
+    fallbackAfterUrgeSeconds?: number;
+  },
 ): PublicRequestStatus {
+  const contactShared =
+    Boolean(record.contactSharedByOwner) &&
+    Boolean(options?.contactConfigured) &&
+    record.status === 'claimed';
   const fallbackUnlockAt =
     options?.fallbackAvailable && record.status === 'pending' && typeof record.urgedAt === 'number'
       ? record.urgedAt + (options.fallbackAfterUrgeSeconds ?? 60) * 1000
@@ -242,6 +250,7 @@ export function toPublicRequestStatus(
     claimedAt: record.claimedAt,
     completedAt: record.completedAt,
     ...(record.urgedAt ? { urgedAt: record.urgedAt } : {}),
+    ...(contactShared ? { contactShared: true } : {}),
     ...(fallbackUnlockAt ? { fallbackUnlockAt } : {}),
   };
 }

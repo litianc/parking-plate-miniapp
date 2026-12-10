@@ -502,6 +502,7 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       'claimedAt',
       'completedAt',
       'urgedAt',
+      'contactShared',
       'fallbackUnlockAt',
     ]);
     for (const key of Object.keys(publicDto)) {

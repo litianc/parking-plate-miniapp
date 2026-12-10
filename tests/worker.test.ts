@@ -72,6 +72,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(html).toContain('URGE_AFTER_SEC = 30');
     expect(html).toContain('enableHighAccuracy:true');
     expect(html).toContain('/api/location');
+    expect(html).toContain('contactShared');
 
     // Zero leaked secrets or owner phone numbers
     expect(html).not.toContain(env.ADMIN_PASSWORD!);
@@ -1319,5 +1320,157 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(adminHtml).toContain('现场位置');
     expect(adminHtml).toContain('api.map.baidu.com/marker');
     expect(adminHtml).toContain('uri.amap.com/marker');
+  });
+
+  it('12. Owner opt-in phone sharing on claim: immediately unlocks contactPhone without urge, revokes on complete, and never leaks in KV or /api/status', async () => {
+    const { env, kv } = createTestEnv({ FALLBACK_OWNER_CONTACT: '13501018888' });
+    const ctx = createExecutionContext();
+
+    // Even when automatic Stage 3 timeout fallbackPhoneEnabled is false, owner explicit opt-in sharing still works
+    const loginRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: env.ADMIN_PASSWORD }),
+      }),
+      env,
+      ctx,
+    );
+    const adminCookie = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+    await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/settings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ fallbackPhoneEnabled: false }),
+      }),
+      env,
+      ctx,
+    );
+
+    const createRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '114.247.66.1',
+          'user-agent': 'ShareOptInUA',
+        },
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          lat: 39.9087,
+          lng: 116.3975,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(createRes.status).toBe(200);
+    const { requestId } = await createRes.json<{ requestId: string }>();
+    const storedBefore = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${requestId}`, 'json'))!;
+
+    // /r/:id renders shareContactChk with masked contact (135****8888) and zero raw phone digits
+    const confirmPage = await worker.fetch(
+      new Request(`https://car.litianc.cn/r/${requestId}?t=${storedBefore.confirmToken}`),
+      env,
+      ctx,
+    );
+    expect(confirmPage.status).toBe(200);
+    const confirmHtml = await confirmPage.text();
+    expect(confirmHtml).toContain('shareContactChk');
+    expect(confirmHtml).toContain('135****8888');
+    expect(confirmHtml).not.toContain('13501018888');
+
+    // Owner claims at t=0 (NO urge) with shareContact: true
+    const claimRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          token: storedBefore.confirmToken,
+          action: 'claim',
+          claimedBy: '车主',
+          eta: '约 3 分钟',
+          ownerReply: '马上下楼，急事可先电话联系',
+          shareContact: true,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(claimRes.status).toBe(200);
+    const claimJson = await claimRes.json<{
+      ok: boolean;
+      message: string;
+      request: { status: string; contactShared?: boolean };
+    }>();
+    expect(claimJson.request.status).toBe('claimed');
+    expect(claimJson.request.contactShared).toBe(true);
+    expect(claimJson.message).toContain('开放您的联系电话');
+
+    // Passive GET /api/status returns boolean contactShared: true and NEVER raw digits
+    const statusRes = await worker.fetch(
+      new Request(`https://car.litianc.cn/api/status/${requestId}`),
+      env,
+      ctx,
+    );
+    const statusText = await statusRes.text();
+    expect(statusText).toContain('"contactShared":true');
+    expect(statusText).not.toContain('13501018888');
+
+    // POST /api/fallback-contact immediately returns 200 at t=0 without needing urge
+    const fbRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(fbRes.status).toBe(200);
+    const fbJson = await fbRes.json<{
+      ok: boolean;
+      contactPhone: string;
+      sharedByOwner: boolean;
+    }>();
+    expect(fbJson.ok).toBe(true);
+    expect(fbJson.contactPhone).toBe('13501018888');
+    expect(fbJson.sharedByOwner).toBe(true);
+
+    // KV STILL never stores raw phone digits
+    for (const v of kv.dumpAllValues()) {
+      expect(v).not.toContain('13501018888');
+    }
+
+    // Completing the request automatically revokes contactShared and locks /api/fallback-contact
+    const completeRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/owner/respond', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requestId,
+          token: storedBefore.confirmToken,
+          action: 'complete',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(completeRes.status).toBe(200);
+    const completeJson = await completeRes.json<{ request: { contactShared?: boolean } }>();
+    expect(completeJson.request.contactShared).toBeUndefined();
+
+    const afterCompleteFb = await worker.fetch(
+      new Request('https://car.litianc.cn/api/fallback-contact', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ requestId, plateToken: env.DEFAULT_PLATE_TOKEN }),
+      }),
+      env,
+      ctx,
+    );
+    expect(afterCompleteFb.status).toBe(403);
   });
 });

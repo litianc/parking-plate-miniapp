@@ -16,6 +16,7 @@ export function renderOwnerConfirmPage(
   settings: CarSettings,
   record: MoveRequestRecord,
   confirmToken: string,
+  contactMasked?: string,
 ): string {
   const baiduUrl = record.location ? buildBaiduMapsUrl(record.location, settings.carTitle) : '';
   const amapUrl = record.location ? buildAmapUrl(record.location, settings.carTitle) : '';
@@ -27,6 +28,7 @@ export function renderOwnerConfirmPage(
     claimedBy: record.claimedBy || '',
     eta: record.eta || '约 3 分钟',
     ownerReply: record.ownerReply || '',
+    contactShared: Boolean(record.contactSharedByOwner && contactMasked),
     deviceHash: record.deviceHash,
   });
 
@@ -108,6 +110,13 @@ input[type="text"]{
   background:rgba(16,185,129,.15);border:1px solid rgba(16,185,129,.35);color:#d1fae5;
 }
 .toast.show{display:block}
+.share-row{
+  display:flex;align-items:flex-start;gap:10px;margin-top:12px;padding:11px 12px;border-radius:12px;
+  background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.28);cursor:pointer;
+}
+.share-row input{margin-top:3px;width:18px;height:18px;accent-color:#10b981;flex:0 0 auto}
+.share-title{font-size:13.5px;font-weight:600;color:#d1fae5}
+.share-sub{font-size:11.5px;color:var(--sub);margin-top:2px}
 </style>
 </head>
 <body>
@@ -177,6 +186,18 @@ input[type="text"]{
     </div>
     <input type="text" id="replyInput" maxlength="120" value="${escapeHtml(record.ownerReply || '收到提醒，马上下来处理，抱歉给您添麻烦了！')}" placeholder="输入给扫码方的实时回复...">
 
+    ${
+      contactMasked
+        ? `<label class="share-row">
+            <input type="checkbox" id="shareContactChk"${record.contactSharedByOwner ? ' checked' : ''}>
+            <div>
+              <div class="share-title">📞 同时向对方开放我的联系电话（${escapeHtml(contactMasked)}）</div>
+              <div class="share-sub">勾选后对方页面立即显示一键拨号按钮，方便急事直接联系；标记挪车完成后自动失效</div>
+            </div>
+          </label>`
+        : '<div style="margin-top:10px;font-size:12px;color:var(--sub)">提示：尚未配置 FALLBACK_OWNER_CONTACT Secret，暂无法向对方开放直拨电话。</div>'
+    }
+
     <button type="button" id="claimBtn" class="btn-claim">🚀 确认接单并同步给对方</button>
     <div id="toastBox" class="toast"></div>
   </section>
@@ -203,14 +224,18 @@ input[type="text"]{
   var bannerTitle = document.getElementById('bannerTitle');
   var bannerSub = document.getElementById('bannerSub');
   var replyInput = document.getElementById('replyInput');
+  var shareChk = document.getElementById('shareContactChk');
   var toastBox = document.getElementById('toastBox');
 
   function syncBanner() {
+    if (shareChk) shareChk.checked = Boolean(state.contactShared);
     if (state.status === 'claimed') {
       claimBanner.style.display = 'block';
       claimBanner.className = 'banner warn';
-      bannerTitle.textContent = '🔔 协同提示：' + (state.claimedBy || '车主') + ' 已接单（预计 ' + (state.eta || '马上到') + '）';
-      bannerSub.textContent = '避免家人重复下楼跑空；您仍可更新预计时间或标记已完成。';
+      bannerTitle.textContent = '🔔 协同提示：' + (state.claimedBy || '车主') + ' 已接单（预计 ' + (state.eta || '马上到') + '）' + (state.contactShared ? '（已向对方开放直拨电话）' : '');
+      bannerSub.textContent = state.contactShared
+        ? '对方等待页已显示您的一键拨号按钮；取消勾选并重新提交可收回。'
+        : '避免家人重复下楼跑空；您仍可更新预计时间或标记已完成。';
     } else if (state.status === 'completed') {
       claimBanner.style.display = 'block';
       claimBanner.className = 'banner';
@@ -282,7 +307,8 @@ input[type="text"]{
       action: 'claim',
       claimedBy: responder,
       eta: eta,
-      ownerReply: replyInput.value.trim()
+      ownerReply: replyInput.value.trim(),
+      shareContact: Boolean(shareChk && shareChk.checked)
     });
   });
 

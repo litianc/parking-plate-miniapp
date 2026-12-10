@@ -27,7 +27,11 @@ export function renderRequesterPage(settings: CarSettings, delayTicket: string):
   }));
 
   const modeDotClass =
-    settings.ownerMode === 'dnd' ? 'dot-amber' : settings.ownerMode === 'quick_back' ? 'dot-cyan' : 'dot-green';
+    settings.ownerMode === 'dnd'
+      ? 'dot-amber'
+      : settings.ownerMode === 'quick_back'
+        ? 'dot-cyan'
+        : 'dot-green';
 
   const safePlateTokenJson = JSON.stringify(settings.plateToken);
   const safeDelayTicketJson = JSON.stringify(delayTicket);

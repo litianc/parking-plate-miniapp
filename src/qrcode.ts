@@ -16,16 +16,106 @@ interface VersionSpec {
 
 // ISO/IEC 18004 ECC Level M specs for Versions 1..10
 const VERSION_SPECS_M: VersionSpec[] = [
-  { version: 1, totalCodewords: 26, ecCodewordsPerBlock: 10, group1Blocks: 1, group1DataCodewords: 16, group2Blocks: 0, group2DataCodewords: 0, alignmentCoords: [] },
-  { version: 2, totalCodewords: 44, ecCodewordsPerBlock: 16, group1Blocks: 1, group1DataCodewords: 28, group2Blocks: 0, group2DataCodewords: 0, alignmentCoords: [6, 18] },
-  { version: 3, totalCodewords: 70, ecCodewordsPerBlock: 26, group1Blocks: 1, group1DataCodewords: 44, group2Blocks: 0, group2DataCodewords: 0, alignmentCoords: [6, 22] },
-  { version: 4, totalCodewords: 100, ecCodewordsPerBlock: 18, group1Blocks: 2, group1DataCodewords: 32, group2Blocks: 0, group2DataCodewords: 0, alignmentCoords: [6, 26] },
-  { version: 5, totalCodewords: 134, ecCodewordsPerBlock: 24, group1Blocks: 2, group1DataCodewords: 43, group2Blocks: 0, group2DataCodewords: 0, alignmentCoords: [6, 30] },
-  { version: 6, totalCodewords: 172, ecCodewordsPerBlock: 16, group1Blocks: 4, group1DataCodewords: 27, group2Blocks: 0, group2DataCodewords: 0, alignmentCoords: [6, 34] },
-  { version: 7, totalCodewords: 196, ecCodewordsPerBlock: 18, group1Blocks: 4, group1DataCodewords: 31, group2Blocks: 0, group2DataCodewords: 0, alignmentCoords: [6, 22, 38] },
-  { version: 8, totalCodewords: 242, ecCodewordsPerBlock: 22, group1Blocks: 2, group1DataCodewords: 38, group2Blocks: 2, group2DataCodewords: 39, alignmentCoords: [6, 24, 42] },
-  { version: 9, totalCodewords: 292, ecCodewordsPerBlock: 22, group1Blocks: 3, group1DataCodewords: 36, group2Blocks: 2, group2DataCodewords: 37, alignmentCoords: [6, 26, 46] },
-  { version: 10, totalCodewords: 346, ecCodewordsPerBlock: 26, group1Blocks: 4, group1DataCodewords: 43, group2Blocks: 1, group2DataCodewords: 44, alignmentCoords: [6, 28, 50] },
+  {
+    version: 1,
+    totalCodewords: 26,
+    ecCodewordsPerBlock: 10,
+    group1Blocks: 1,
+    group1DataCodewords: 16,
+    group2Blocks: 0,
+    group2DataCodewords: 0,
+    alignmentCoords: [],
+  },
+  {
+    version: 2,
+    totalCodewords: 44,
+    ecCodewordsPerBlock: 16,
+    group1Blocks: 1,
+    group1DataCodewords: 28,
+    group2Blocks: 0,
+    group2DataCodewords: 0,
+    alignmentCoords: [6, 18],
+  },
+  {
+    version: 3,
+    totalCodewords: 70,
+    ecCodewordsPerBlock: 26,
+    group1Blocks: 1,
+    group1DataCodewords: 44,
+    group2Blocks: 0,
+    group2DataCodewords: 0,
+    alignmentCoords: [6, 22],
+  },
+  {
+    version: 4,
+    totalCodewords: 100,
+    ecCodewordsPerBlock: 18,
+    group1Blocks: 2,
+    group1DataCodewords: 32,
+    group2Blocks: 0,
+    group2DataCodewords: 0,
+    alignmentCoords: [6, 26],
+  },
+  {
+    version: 5,
+    totalCodewords: 134,
+    ecCodewordsPerBlock: 24,
+    group1Blocks: 2,
+    group1DataCodewords: 43,
+    group2Blocks: 0,
+    group2DataCodewords: 0,
+    alignmentCoords: [6, 30],
+  },
+  {
+    version: 6,
+    totalCodewords: 172,
+    ecCodewordsPerBlock: 16,
+    group1Blocks: 4,
+    group1DataCodewords: 27,
+    group2Blocks: 0,
+    group2DataCodewords: 0,
+    alignmentCoords: [6, 34],
+  },
+  {
+    version: 7,
+    totalCodewords: 196,
+    ecCodewordsPerBlock: 18,
+    group1Blocks: 4,
+    group1DataCodewords: 31,
+    group2Blocks: 0,
+    group2DataCodewords: 0,
+    alignmentCoords: [6, 22, 38],
+  },
+  {
+    version: 8,
+    totalCodewords: 242,
+    ecCodewordsPerBlock: 22,
+    group1Blocks: 2,
+    group1DataCodewords: 38,
+    group2Blocks: 2,
+    group2DataCodewords: 39,
+    alignmentCoords: [6, 24, 42],
+  },
+  {
+    version: 9,
+    totalCodewords: 292,
+    ecCodewordsPerBlock: 22,
+    group1Blocks: 3,
+    group1DataCodewords: 36,
+    group2Blocks: 2,
+    group2DataCodewords: 37,
+    alignmentCoords: [6, 26, 46],
+  },
+  {
+    version: 10,
+    totalCodewords: 346,
+    ecCodewordsPerBlock: 26,
+    group1Blocks: 4,
+    group1DataCodewords: 43,
+    group2Blocks: 1,
+    group2DataCodewords: 44,
+    alignmentCoords: [6, 28, 50],
+  },
 ];
 
 const ALPHANUMERIC_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
@@ -245,7 +335,11 @@ function drawFunctionPatterns(spec: VersionSpec, modules: boolean[][], isFunctio
   const coords = spec.alignmentCoords;
   for (let i = 0; i < coords.length; i++) {
     for (let j = 0; j < coords.length; j++) {
-      if ((i === 0 && j === 0) || (i === 0 && j === coords.length - 1) || (i === coords.length - 1 && j === 0)) {
+      if (
+        (i === 0 && j === 0) ||
+        (i === 0 && j === coords.length - 1) ||
+        (i === coords.length - 1 && j === 0)
+      ) {
         continue;
       }
       const cr = coords[i]!;
@@ -412,11 +506,7 @@ function computePenaltyScore(modules: boolean[][]): number {
   for (let r = 0; r < size - 1; r++) {
     for (let c = 0; c < size - 1; c++) {
       const color = modules[r]![c];
-      if (
-        color === modules[r]![c + 1] &&
-        color === modules[r + 1]![c] &&
-        color === modules[r + 1]![c + 1]
-      ) {
+      if (color === modules[r]![c + 1] && color === modules[r + 1]![c] && color === modules[r + 1]![c + 1]) {
         penalty += 3;
       }
     }

@@ -12,6 +12,50 @@ function toStandardBase64(bytes: Uint8Array): string {
 }
 
 /**
+ * Validates outbound webhook URLs against SSRF / non-HTTPS leakage.
+ * Only `https://` public hosts (or `http://127.0.0.1` / `http://localhost` in local dev) are permitted.
+ */
+export function isAllowedWebhookUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol === 'http:') {
+      return host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+    }
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+    // Block cloud metadata & private LAN ranges on HTTPS
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '[::1]' ||
+      host.startsWith('169.254.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Redacts URLs and long token-like strings from upstream error details
+ * before persisting to KV or displaying in admin diagnostics.
+ */
+export function redactSensitiveDetail(detail: string): string {
+  return detail
+    .replace(/https?:\/\/[^\s"'<>]+/gi, '[REDACTED_URL]')
+    .replace(/(token|secret|sign|key|hook)[=/][A-Za-z0-9_\-.]{6,}/gi, '$1=[REDACTED]')
+    .slice(0, 160);
+}
+
+/**
  * Feishu Custom Bot official signature spec:
  * key = `${timestamp}\n${secret}`, msg = "" -> HMAC-SHA256 -> Base64
  */
@@ -210,7 +254,14 @@ export function buildGenericWebhookPayload(ctx: NotificationContext): Record<str
   };
 }
 
-async function postJson(url: string, body: unknown, timeoutMs = 6000): Promise<{ ok: boolean; detail: string }> {
+async function postJson(
+  url: string,
+  body: unknown,
+  timeoutMs = 6000,
+): Promise<{ ok: boolean; detail: string }> {
+  if (!isAllowedWebhookUrl(url)) {
+    return { ok: false, detail: 'rejected_unsafe_webhook_url' };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -222,32 +273,44 @@ async function postJson(url: string, body: unknown, timeoutMs = 6000): Promise<{
     });
     const text = (await res.text()).slice(0, 240);
     if (!res.ok) {
-      return { ok: false, detail: `HTTP ${res.status}: ${text}` };
+      return { ok: false, detail: redactSensitiveDetail(`HTTP ${res.status}: ${text}`) };
     }
     try {
       const parsed = JSON.parse(text) as { code?: number; msg?: string };
       if (typeof parsed.code === 'number' && parsed.code !== 0 && parsed.code !== 200) {
-        return { ok: false, detail: `code=${parsed.code} ${parsed.msg || ''}`.trim() };
+        return {
+          ok: false,
+          detail: redactSensitiveDetail(`code=${parsed.code} ${parsed.msg || ''}`.trim()),
+        };
       }
     } catch {
       // Non-JSON 2xx response is still considered ok
     }
     return { ok: true, detail: 'sent' };
   } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : 'network_error' };
+    const msg = err instanceof Error ? err.message : 'network_error';
+    return { ok: false, detail: redactSensitiveDetail(msg) };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function dispatchNotifications(env: Env, ctx: NotificationContext): Promise<NotifyChannelResult[]> {
-  const jobs: Array<{ channel: NotifyChannelResult['channel']; promise: Promise<{ ok: boolean; detail: string }> }> = [];
+export async function dispatchNotifications(
+  env: Env,
+  ctx: NotificationContext,
+): Promise<NotifyChannelResult[]> {
+  const jobs: Array<{
+    channel: NotifyChannelResult['channel'];
+    promise: Promise<{ ok: boolean; detail: string }>;
+  }> = [];
 
   if (env.FEISHU_WEBHOOK_URL && env.FEISHU_WEBHOOK_URL.trim()) {
     const feishuUrl = env.FEISHU_WEBHOOK_URL.trim();
     jobs.push({
       channel: 'feishu',
-      promise: buildFeishuPayload(ctx, env.FEISHU_WEBHOOK_SECRET).then((payload) => postJson(feishuUrl, payload)),
+      promise: buildFeishuPayload(ctx, env.FEISHU_WEBHOOK_SECRET).then((payload) =>
+        postJson(feishuUrl, payload),
+      ),
     });
   }
 
@@ -284,10 +347,11 @@ export async function dispatchNotifications(env: Env, ctx: NotificationContext):
     if (item.status === 'fulfilled') {
       return { channel, ok: item.value.ok, detail: item.value.detail };
     }
+    const reasonMsg = item.reason instanceof Error ? item.reason.message : 'unexpected_error';
     return {
       channel,
       ok: false,
-      detail: item.reason instanceof Error ? item.reason.message : 'unexpected_error',
+      detail: redactSensitiveDetail(reasonMsg),
     };
   });
 }

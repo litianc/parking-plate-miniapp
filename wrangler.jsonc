@@ -8,17 +8,17 @@
   "routes": [
     {
       "pattern": "car.litianc.cn",
-      "custom_domain": true
-    }
+      "custom_domain": true,
+    },
   ],
   "observability": {
     "enabled": true,
-    "head_sampling_rate": 1
+    "head_sampling_rate": 1,
   },
   "kv_namespaces": [
     {
       "binding": "MOVE_CAR_KV",
-      "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
-    }
-  ]
+      "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID",
+    },
+  ],
 }

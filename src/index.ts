@@ -5,15 +5,22 @@ import {
   blockDevice,
   buildAdminSessionCookie,
   buildClearAdminCookie,
+  checkAdminLoginAllowed,
   checkDeviceAllowed,
+  clearAdminLoginFailures,
   computeDeviceHash,
   constantTimeEqualStrings,
   createAdminSessionToken,
   generateRandomToken,
   isAdminAuthorized,
   listBlockedDevices,
+  readBoundedJsonBody,
+  recordAdminLoginFailure,
   recordDeviceSend,
+  sanitizeMultilineText,
+  sanitizeSingleLineText,
   unblockDevice,
+  verifySameOriginRequest,
 } from './security';
 import {
   createDelayTicket,
@@ -40,45 +47,74 @@ import { renderAdminDashboardPage, renderAdminLoginPage } from './views/admin';
 import { renderOwnerConfirmPage } from './views/owner';
 import { renderMinimal404Html, renderRequesterPage } from './views/requester';
 
-const BASE_SECURITY_HEADERS: Record<string, string> = {
-  'x-content-type-options': 'nosniff',
-  'x-frame-options': 'DENY',
-  'referrer-policy': 'no-referrer',
-  'cache-control': 'no-store, no-cache, must-revalidate',
-};
+const STRICT_HTML_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 const STRICT_SCAN_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'";
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
-function htmlResponse(html: string, status = 200, extraHeaders: Record<string, string> = {}): Response {
+const PERMISSIONS_DENY_ALL = 'geolocation=(), camera=(), microphone=(), payment=(), usb=()';
+const PERMISSIONS_SCAN_PAGE = 'geolocation=(self), camera=(), microphone=(), payment=(), usb=()';
+
+function buildSecurityHeaders(
+  requestUrl: string,
+  extraHeaders: Record<string, string> = {},
+): Record<string, string> {
+  const isHttps = requestUrl.startsWith('https://');
+  return {
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-resource-policy': 'same-origin',
+    'permissions-policy': PERMISSIONS_DENY_ALL,
+    'cache-control': 'no-store, no-cache, must-revalidate',
+    ...(isHttps ? { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } : {}),
+    ...extraHeaders,
+  };
+}
+
+function htmlResponse(
+  requestUrl: string,
+  html: string,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
   return new Response(html, {
     status,
-    headers: {
+    headers: buildSecurityHeaders(requestUrl, {
       'content-type': 'text/html; charset=utf-8',
-      ...BASE_SECURITY_HEADERS,
+      'content-security-policy': STRICT_HTML_CSP,
       ...extraHeaders,
-    },
+    }),
   });
 }
 
-function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+function jsonResponse(
+  requestUrl: string,
+  body: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
+    headers: buildSecurityHeaders(requestUrl, {
       'content-type': 'application/json; charset=utf-8',
-      ...BASE_SECURITY_HEADERS,
       ...extraHeaders,
-    },
+    }),
   });
 }
 
 function notFoundResponse(request: Request): Response {
   const accept = request.headers.get('accept') || '';
   const url = new URL(request.url);
-  if (url.pathname.startsWith('/api/') || (accept.includes('application/json') && !accept.includes('text/html'))) {
-    return jsonResponse({ ok: false, message: 'Not Found' }, 404);
+  if (
+    url.pathname.startsWith('/api/') ||
+    (accept.includes('application/json') && !accept.includes('text/html'))
+  ) {
+    return jsonResponse(request.url, { ok: false, message: 'Not Found' }, 404);
   }
-  return htmlResponse(renderMinimal404Html(), 404);
+  return htmlResponse(request.url, renderMinimal404Html(), 404);
 }
 
 function resolveBaseUrl(request: Request, env: Env): string {
@@ -90,14 +126,6 @@ function resolveBaseUrl(request: Request, env: Env): string {
   const isLocal = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
   const proto = isLocal ? u.protocol : 'https:';
   return `${proto}//${u.host}`;
-}
-
-async function readJsonBody<T>(request: Request): Promise<T | null> {
-  try {
-    return (await request.json()) as T;
-  } catch {
-    return null;
-  }
 }
 
 function isValidScenario(val: unknown): val is ScenarioCode {
@@ -121,55 +149,93 @@ export default {
       const { pathname } = url;
       const method = request.method.toUpperCase();
 
-      // 1. Root `/` and unknown paths MUST return neutral 404 (zero vehicle info exposed)
+      // Reject non-GET/POST methods explicitly
+      if (method !== 'GET' && method !== 'POST') {
+        if (pathname.startsWith('/api/')) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'METHOD_NOT_ALLOWED', message: '不支持的请求方法' },
+            405,
+            {
+              allow: 'GET, POST',
+            },
+          );
+        }
+        return htmlResponse(request.url, renderMinimal404Html(), 404);
+      }
+
+      // Enforce Same-Origin / CSRF verification on ALL POST mutations
+      if (method === 'POST') {
+        const csrfCheck = verifySameOriginRequest(request, env);
+        if (!csrfCheck.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: csrfCheck.code, message: csrfCheck.message },
+            csrfCheck.status,
+          );
+        }
+      }
+
+      // 1. Root `/` MUST return neutral 404 (zero vehicle info exposed)
       if (pathname === '/') {
-        return htmlResponse(renderMinimal404Html(), 404);
+        return htmlResponse(request.url, renderMinimal404Html(), 404);
       }
 
       // 2. Secret scan page: GET /c/:plateToken
       if (method === 'GET' && pathname.startsWith('/c/')) {
         const token = decodeURIComponent(pathname.slice(3));
-        if (!token || token.includes('/')) {
-          return htmlResponse(renderMinimal404Html(), 404);
+        if (!token || token.includes('/') || token.length > 128) {
+          return htmlResponse(request.url, renderMinimal404Html(), 404);
         }
         const settings = await getOrInitSettings(env);
         const matched = await constantTimeEqualStrings(token, settings.plateToken);
         if (!matched) {
-          return htmlResponse(renderMinimal404Html(), 404);
+          return htmlResponse(request.url, renderMinimal404Html(), 404);
         }
         const delayTicket = await createDelayTicket(env.MOVE_CAR_KV, settings.plateToken);
-        return htmlResponse(renderRequesterPage(settings, delayTicket), 200, {
+        return htmlResponse(request.url, renderRequesterPage(settings, delayTicket), 200, {
           'content-security-policy': STRICT_SCAN_CSP,
+          'permissions-policy': PERMISSIONS_SCAN_PAGE,
         });
       }
 
       // 3. Requester submit notification: POST /api/notify
       if (method === 'POST' && pathname === '/api/notify') {
-        const body = await readJsonBody<{
-          plateToken?: string;
-          scenario?: string;
-          note?: string;
-          requesterPhone?: string;
-          lat?: number;
-          lng?: number;
-          accuracy?: number;
-          delayTicket?: string;
+        const parsed = await readBoundedJsonBody<{
+          plateToken?: unknown;
+          scenario?: unknown;
+          note?: unknown;
+          requesterPhone?: unknown;
+          lat?: unknown;
+          lng?: unknown;
+          accuracy?: unknown;
+          delayTicket?: unknown;
         }>(request);
 
-        if (!body || typeof body.plateToken !== 'string') {
-          return jsonResponse({ ok: false, message: '请求参数不完整' }, 400);
+        if (!parsed.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: parsed.code, message: parsed.message },
+            parsed.status,
+          );
+        }
+
+        const body = parsed.data;
+        if (typeof body.plateToken !== 'string' || !body.plateToken || body.plateToken.length > 128) {
+          return jsonResponse(request.url, { ok: false, message: '请求参数不完整' }, 400);
         }
 
         const settings = await getOrInitSettings(env);
         const validPlate = await constantTimeEqualStrings(body.plateToken, settings.plateToken);
         if (!validPlate) {
-          return jsonResponse({ ok: false, message: '码牌链接不存在或已失效' }, 404);
+          return jsonResponse(request.url, { ok: false, message: '码牌链接不存在或已失效' }, 404);
         }
 
         const deviceHash = await computeDeviceHash(request);
         const allowCheck = await checkDeviceAllowed(env.MOVE_CAR_KV, deviceHash, settings);
         if (!allowCheck.allowed) {
           return jsonResponse(
+            request.url,
             {
               ok: false,
               code: allowCheck.code,
@@ -177,33 +243,36 @@ export default {
               message: allowCheck.message,
             },
             allowCheck.status,
+            allowCheck.retryAfter ? { 'retry-after': String(allowCheck.retryAfter) } : {},
           );
         }
 
-        const requesterPhone = typeof body.requesterPhone === 'string' ? body.requesterPhone.trim() : '';
+        const requesterPhone = sanitizeSingleLineText(body.requesterPhone, 24);
         if (requesterPhone && !/^[0-9+\-\s]{6,20}$/.test(requesterPhone)) {
-          return jsonResponse({ ok: false, message: '回拨电话格式无效，请检查或留空' }, 400);
+          return jsonResponse(request.url, { ok: false, message: '回拨电话格式无效，请检查或留空' }, 400);
         }
 
         const geo =
           typeof body.lat === 'number' && typeof body.lng === 'number'
-            ? buildGeoPoint(body.lat, body.lng, body.accuracy)
+            ? buildGeoPoint(body.lat, body.lng, typeof body.accuracy === 'number' ? body.accuracy : undefined)
             : undefined;
 
         // Enforce server-side countdown delay when no GPS location is attached
         if (!geo && settings.noLocDelaySeconds > 0) {
+          const delayTicketStr = typeof body.delayTicket === 'string' ? body.delayTicket : undefined;
           const delayCheck = await verifyDelayTicket(
             env.MOVE_CAR_KV,
             settings.plateToken,
-            body.delayTicket,
+            delayTicketStr,
             settings.noLocDelaySeconds,
           );
           if (!delayCheck.ok) {
             const freshTicket =
-              body.delayTicket && delayCheck.waitSeconds < settings.noLocDelaySeconds
+              delayTicketStr && delayCheck.waitSeconds < settings.noLocDelaySeconds
                 ? undefined
                 : await createDelayTicket(env.MOVE_CAR_KV, settings.plateToken);
             return jsonResponse(
+              request.url,
               {
                 ok: false,
                 code: 'NO_LOC_DELAY_REQUIRED',
@@ -217,7 +286,7 @@ export default {
         }
 
         const scenario: ScenarioCode = isValidScenario(body.scenario) ? body.scenario : 'blocked';
-        const note = typeof body.note === 'string' ? body.note.trim().slice(0, 160) : '';
+        const note = sanitizeMultilineText(body.note, 160);
         const now = Date.now();
 
         const record: MoveRequestRecord = {
@@ -254,7 +323,7 @@ export default {
 
         const nextDelayTicket = await createDelayTicket(env.MOVE_CAR_KV, settings.plateToken);
 
-        return jsonResponse({
+        return jsonResponse(request.url, {
           ok: true,
           requestId: record.id,
           status: record.status,
@@ -267,9 +336,9 @@ export default {
         const requestId = decodeURIComponent(pathname.slice('/api/status/'.length));
         const record = await getRequestRecord(env.MOVE_CAR_KV, requestId);
         if (!record) {
-          return jsonResponse({ ok: false, message: '请求不存在或已过期' }, 404);
+          return jsonResponse(request.url, { ok: false, message: '请求不存在或已过期' }, 404);
         }
-        return jsonResponse({
+        return jsonResponse(request.url, {
           ok: true,
           request: toPublicRequestStatus(record),
         });
@@ -279,45 +348,60 @@ export default {
       if (method === 'GET' && pathname.startsWith('/r/')) {
         const requestId = decodeURIComponent(pathname.slice(3));
         const token = url.searchParams.get('t') || '';
-        if (!requestId || !token) {
-          return htmlResponse(renderMinimal404Html(), 404);
+        if (!requestId || !token || token.length > 128) {
+          return htmlResponse(request.url, renderMinimal404Html(), 404);
         }
         const record = await getRequestRecord(env.MOVE_CAR_KV, requestId);
         if (!record) {
-          return htmlResponse(renderMinimal404Html(), 404);
+          return htmlResponse(request.url, renderMinimal404Html(), 404);
         }
         const valid = await constantTimeEqualStrings(token, record.confirmToken);
         if (!valid) {
-          return htmlResponse(renderMinimal404Html(), 404);
+          return htmlResponse(request.url, renderMinimal404Html(), 404);
         }
         const settings = await getOrInitSettings(env);
-        return htmlResponse(renderOwnerConfirmPage(settings, record, token));
+        return htmlResponse(request.url, renderOwnerConfirmPage(settings, record, token));
       }
 
       // 6. Owner / Family response API: POST /api/owner/respond
       if (method === 'POST' && pathname === '/api/owner/respond') {
-        const body = await readJsonBody<{
-          requestId?: string;
-          token?: string;
-          action?: 'claim' | 'complete' | 'wrong_car' | 'block_device';
-          claimedBy?: string;
-          eta?: string;
-          ownerReply?: string;
-          reason?: string;
+        const parsed = await readBoundedJsonBody<{
+          requestId?: unknown;
+          token?: unknown;
+          action?: unknown;
+          claimedBy?: unknown;
+          eta?: unknown;
+          ownerReply?: unknown;
+          reason?: unknown;
         }>(request);
 
-        if (!body || !body.requestId || !body.token || !body.action) {
-          return jsonResponse({ ok: false, message: '参数缺失' }, 400);
+        if (!parsed.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: parsed.code, message: parsed.message },
+            parsed.status,
+          );
+        }
+
+        const body = parsed.data;
+        if (
+          typeof body.requestId !== 'string' ||
+          typeof body.token !== 'string' ||
+          typeof body.action !== 'string' ||
+          !body.requestId ||
+          !body.token
+        ) {
+          return jsonResponse(request.url, { ok: false, message: '参数缺失' }, 400);
         }
 
         const record = await getRequestRecord(env.MOVE_CAR_KV, body.requestId);
         if (!record) {
-          return jsonResponse({ ok: false, message: '请求记录不存在或已过期' }, 404);
+          return jsonResponse(request.url, { ok: false, message: '请求记录不存在或已过期' }, 404);
         }
 
         const valid = await constantTimeEqualStrings(body.token, record.confirmToken);
         if (!valid) {
-          return jsonResponse({ ok: false, message: '确认链接凭证无效' }, 403);
+          return jsonResponse(request.url, { ok: false, message: '确认链接凭证无效' }, 403);
         }
 
         const now = Date.now();
@@ -329,8 +413,8 @@ export default {
             previousClaimedBy = record.claimedBy;
           }
           const responder: ResponderRole = body.claimedBy === '家人' ? '家人' : '车主';
-          const eta = typeof body.eta === 'string' && body.eta.trim() ? body.eta.trim().slice(0, 24) : '约 3 分钟';
-          const reply = typeof body.ownerReply === 'string' ? body.ownerReply.trim().slice(0, 120) : '';
+          const eta = sanitizeSingleLineText(body.eta, 24) || '约 3 分钟';
+          const reply = sanitizeSingleLineText(body.ownerReply, 120);
 
           record.status = 'claimed';
           record.claimedBy = responder;
@@ -345,8 +429,9 @@ export default {
               ? `已更新接单（注意：此前 ${previousClaimedBy} 已接单，避免重复下楼）`
               : `✅ ${responder}接单成功，扫码方已实时看到预计 ${eta}`;
         } else if (body.action === 'complete') {
-          if (typeof body.ownerReply === 'string' && body.ownerReply.trim()) {
-            record.ownerReply = body.ownerReply.trim().slice(0, 120);
+          const reply = sanitizeSingleLineText(body.ownerReply, 120);
+          if (reply) {
+            record.ownerReply = reply;
           }
           record.status = 'completed';
           record.completedAt = now;
@@ -359,19 +444,14 @@ export default {
           await updateRequestRecord(env.MOVE_CAR_KV, record);
           message = '⚠️ 已提示扫码方核对车牌与周边车辆';
         } else if (body.action === 'block_device') {
-          await blockDevice(
-            env.MOVE_CAR_KV,
-            record.deviceHash,
-            body.reason || '车主在确认页拉黑',
-            record.id,
-            now,
-          );
+          const reason = sanitizeSingleLineText(body.reason, 120) || '车主在确认页拉黑';
+          await blockDevice(env.MOVE_CAR_KV, record.deviceHash, reason, record.id, now);
           message = '🚫 已将该扫码设备拉黑 30 天（可在 /admin 解除）';
         } else {
-          return jsonResponse({ ok: false, message: '未知操作类型' }, 400);
+          return jsonResponse(request.url, { ok: false, message: '未知操作类型' }, 400);
         }
 
-        return jsonResponse({
+        return jsonResponse(request.url, {
           ok: true,
           message,
           previousClaimedBy,
@@ -383,7 +463,7 @@ export default {
       if (method === 'GET' && (pathname === '/admin' || pathname === '/admin/plate')) {
         const authed = await isAdminAuthorized(request, env);
         if (!authed) {
-          return htmlResponse(renderAdminLoginPage(Boolean(env.ADMIN_PASSWORD?.trim())));
+          return htmlResponse(request.url, renderAdminLoginPage(Boolean(env.ADMIN_PASSWORD?.trim())));
         }
 
         const [settings, recentRequests, blockedDevices] = await Promise.all([
@@ -396,6 +476,7 @@ export default {
         const scanUrl = `${baseUrl}/c/${encodeURIComponent(settings.plateToken)}`;
 
         return htmlResponse(
+          request.url,
           renderAdminDashboardPage({
             settings,
             scanUrl,
@@ -418,37 +499,63 @@ export default {
       if (method === 'POST' && pathname === '/api/admin/login') {
         const configuredPassword = env.ADMIN_PASSWORD?.trim();
         if (!configuredPassword) {
-          return jsonResponse({ ok: false, message: '服务端尚未配置 ADMIN_PASSWORD' }, 503);
+          return jsonResponse(request.url, { ok: false, message: '服务端尚未配置 ADMIN_PASSWORD' }, 503);
         }
-        const body = await readJsonBody<{ password?: string }>(request);
-        if (!body || typeof body.password !== 'string') {
-          return jsonResponse({ ok: false, message: '请输入口令' }, 400);
+
+        const deviceHash = await computeDeviceHash(request);
+        const loginLimit = await checkAdminLoginAllowed(env.MOVE_CAR_KV, deviceHash);
+        if (!loginLimit.allowed) {
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'LOGIN_RATE_LIMITED',
+              retryAfter: loginLimit.retryAfter,
+              message: loginLimit.message,
+            },
+            429,
+            { 'retry-after': String(loginLimit.retryAfter) },
+          );
         }
-        const valid = await constantTimeEqualStrings(body.password, configuredPassword);
+
+        const parsed = await readBoundedJsonBody<{ password?: unknown }>(request);
+        if (!parsed.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: parsed.code, message: parsed.message },
+            parsed.status,
+          );
+        }
+
+        const password = parsed.data.password;
+        if (typeof password !== 'string' || !password) {
+          return jsonResponse(request.url, { ok: false, message: '请输入口令' }, 400);
+        }
+
+        const valid = await constantTimeEqualStrings(password, configuredPassword);
         if (!valid) {
-          return jsonResponse({ ok: false, message: '管理口令不正确' }, 401);
+          await recordAdminLoginFailure(env.MOVE_CAR_KV, deviceHash);
+          return jsonResponse(request.url, { ok: false, message: '管理口令不正确' }, 401);
         }
+
+        await clearAdminLoginFailures(env.MOVE_CAR_KV, deviceHash);
         const token = await createAdminSessionToken(configuredPassword);
-        return jsonResponse(
-          { ok: true },
-          200,
-          { 'set-cookie': buildAdminSessionCookie(token, request.url) },
-        );
+        return jsonResponse(request.url, { ok: true }, 200, {
+          'set-cookie': buildAdminSessionCookie(token, request.url),
+        });
       }
 
       if (method === 'POST' && pathname === '/api/admin/logout') {
-        return jsonResponse(
-          { ok: true },
-          200,
-          { 'set-cookie': buildClearAdminCookie(request.url) },
-        );
+        return jsonResponse(request.url, { ok: true }, 200, {
+          'set-cookie': buildClearAdminCookie(request.url),
+        });
       }
 
       // 9. Protected Admin APIs
       if (pathname.startsWith('/api/admin/')) {
         const authed = await isAdminAuthorized(request, env);
         if (!authed) {
-          return jsonResponse({ ok: false, message: '未登录或会话已过期' }, 401);
+          return jsonResponse(request.url, { ok: false, message: '未登录或会话已过期' }, 401);
         }
 
         if (method === 'GET' && pathname === '/api/admin/qr.svg') {
@@ -458,29 +565,34 @@ export default {
           const svg = renderQrSvg(scanUrl, { margin: 2 });
           return new Response(svg, {
             status: 200,
-            headers: {
+            headers: buildSecurityHeaders(request.url, {
               'content-type': 'image/svg+xml; charset=utf-8',
-              ...BASE_SECURITY_HEADERS,
-            },
+            }),
           });
         }
 
         if (method === 'POST' && pathname === '/api/admin/settings') {
-          const body = await readJsonBody<Partial<CarSettings>>(request);
-          if (!body) {
-            return jsonResponse({ ok: false, message: '无效的设置内容' }, 400);
+          const parsed = await readBoundedJsonBody<Record<string, unknown>>(request);
+          if (!parsed.ok) {
+            return jsonResponse(
+              request.url,
+              { ok: false, code: parsed.code, message: parsed.message },
+              parsed.status,
+            );
           }
+          const body = parsed.data;
           const current = await getOrInitSettings(env);
+          const nextTitle = sanitizeSingleLineText(body.carTitle, 40);
           const updated: CarSettings = {
             ...current,
-            carTitle:
-              typeof body.carTitle === 'string' && body.carTitle.trim()
-                ? body.carTitle.trim().slice(0, 40)
-                : current.carTitle,
+            carTitle: nextTitle || current.carTitle,
             maskedPlate:
-              typeof body.maskedPlate === 'string' ? body.maskedPlate.trim().slice(0, 16) : current.maskedPlate,
+              typeof body.maskedPlate === 'string'
+                ? sanitizeSingleLineText(body.maskedPlate, 16)
+                : current.maskedPlate,
             showPlate: typeof body.showPlate === 'boolean' ? body.showPlate : current.showPlate,
-            slogan: typeof body.slogan === 'string' ? body.slogan.trim().slice(0, 80) : current.slogan,
+            slogan:
+              typeof body.slogan === 'string' ? sanitizeSingleLineText(body.slogan, 80) : current.slogan,
             ownerMode: isValidOwnerMode(body.ownerMode) ? body.ownerMode : current.ownerMode,
             cooldownSeconds: clampInt(body.cooldownSeconds, 10, 600, current.cooldownSeconds),
             noLocDelaySeconds: clampInt(body.noLocDelaySeconds, 0, 120, current.noLocDelaySeconds),
@@ -488,7 +600,7 @@ export default {
             updatedAt: Date.now(),
           };
           await saveSettings(env.MOVE_CAR_KV, updated);
-          return jsonResponse({ ok: true, settings: updated });
+          return jsonResponse(request.url, { ok: true, settings: updated });
         }
 
         if (method === 'POST' && pathname === '/api/admin/rotate-token') {
@@ -496,7 +608,7 @@ export default {
           const updated = await rotatePlateToken(env.MOVE_CAR_KV, current);
           const baseUrl = resolveBaseUrl(request, env);
           const scanUrl = `${baseUrl}/c/${encodeURIComponent(updated.plateToken)}`;
-          return jsonResponse({
+          return jsonResponse(request.url, {
             ok: true,
             plateToken: updated.plateToken,
             scanUrl,
@@ -533,7 +645,7 @@ export default {
           });
           testRecord.notifyResults = results;
           await updateRequestRecord(env.MOVE_CAR_KV, testRecord);
-          return jsonResponse({
+          return jsonResponse(request.url, {
             ok: true,
             requestId: testRecord.id,
             confirmUrl,
@@ -542,25 +654,38 @@ export default {
         }
 
         if (method === 'POST' && pathname === '/api/admin/block') {
-          const body = await readJsonBody<{ deviceHash?: string; reason?: string }>(request);
-          if (!body || typeof body.deviceHash !== 'string' || !body.deviceHash.trim()) {
-            return jsonResponse({ ok: false, message: '缺少 deviceHash' }, 400);
+          const parsed = await readBoundedJsonBody<{ deviceHash?: unknown; reason?: unknown }>(request);
+          if (!parsed.ok) {
+            return jsonResponse(
+              request.url,
+              { ok: false, code: parsed.code, message: parsed.message },
+              parsed.status,
+            );
           }
-          const blocked = await blockDevice(
-            env.MOVE_CAR_KV,
-            body.deviceHash.trim(),
-            body.reason || '管理后台手动拉黑',
-          );
-          return jsonResponse({ ok: true, blocked });
+          const deviceHash = sanitizeSingleLineText(parsed.data.deviceHash, 64);
+          if (!deviceHash) {
+            return jsonResponse(request.url, { ok: false, message: '缺少 deviceHash' }, 400);
+          }
+          const reason = sanitizeSingleLineText(parsed.data.reason, 120) || '管理后台手动拉黑';
+          const blocked = await blockDevice(env.MOVE_CAR_KV, deviceHash, reason);
+          return jsonResponse(request.url, { ok: true, blocked });
         }
 
         if (method === 'POST' && pathname === '/api/admin/unblock') {
-          const body = await readJsonBody<{ deviceHash?: string }>(request);
-          if (!body || typeof body.deviceHash !== 'string' || !body.deviceHash.trim()) {
-            return jsonResponse({ ok: false, message: '缺少 deviceHash' }, 400);
+          const parsed = await readBoundedJsonBody<{ deviceHash?: unknown }>(request);
+          if (!parsed.ok) {
+            return jsonResponse(
+              request.url,
+              { ok: false, code: parsed.code, message: parsed.message },
+              parsed.status,
+            );
           }
-          await unblockDevice(env.MOVE_CAR_KV, body.deviceHash.trim());
-          return jsonResponse({ ok: true });
+          const deviceHash = sanitizeSingleLineText(parsed.data.deviceHash, 64);
+          if (!deviceHash) {
+            return jsonResponse(request.url, { ok: false, message: '缺少 deviceHash' }, 400);
+          }
+          await unblockDevice(env.MOVE_CAR_KV, deviceHash);
+          return jsonResponse(request.url, { ok: true });
         }
       }
 
@@ -573,7 +698,7 @@ export default {
           message: err instanceof Error ? err.message : String(err),
         }),
       );
-      return jsonResponse({ ok: false, message: '服务暂时繁忙，请稍后重试' }, 500);
+      return jsonResponse(request.url, { ok: false, message: '服务暂时繁忙，请稍后重试' }, 500);
     }
   },
 } satisfies ExportedHandler<Env>;

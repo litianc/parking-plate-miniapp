@@ -1,0 +1,31 @@
+# AGENTS.md — `parking-plate-miniapp` 研发与安全守则
+
+本仓库为 **理想 i8 北京私家车隐私挪车牌（Cloudflare Workers + KV）**。任何在此仓库工作的开发者或 AI Agent 在修改代码前，必须先阅读并严格遵守以下安全边界与工程约束（完整细节见 [`docs/03-安全边界与工程迭代规范.md`](docs/03-安全边界与工程迭代规范.md)）。
+
+## 1. 不可突破的安全红线
+
+1. **车主手机号零暴露（Tier 1）**：严禁在代码、HTML、KV、API 响应或日志中存储或返回车主真实手机号（ESLint 已禁用 `ownerPhone / ownerMobile / realPhone / emergencyPhone` 标识符）。扫码方选填的 `requesterPhone` 仅推给车主通知与确认页，严禁在 `/api/status/:requestId` 公开返回。
+2. **隐藏根路径与密钥路由**：`/` 及未知路径必须返回无车辆特征的极简 `404`；扫码页仅在 `/c/:plateToken` 提供，且 `/admin` 轮换密钥后旧链接必须立即 `404`。
+3. **零外链与弱网体积预算**：`/c/:plateToken` 必须保持 **零外部 CDN 请求** 且 UTF-8 大小 **`< 25 KB`**，适配北京地下车库弱信号与严格 CSP。
+4. **CSRF、请求体上限与防爆破**：
+   - 所有 `POST` 路由必须经过 `verifySameOriginRequest(request, env)` 同源校验；
+   - 所有接收 JSON 的路由必须使用 `readBoundedJsonBody(request)`（强制 `application/json` + `<= 8 KB` 流式大小上限）；
+   - 新增文本输入必须经过 `sanitizeSingleLineText` / `sanitizeMultilineText` 清洗并在 HTML 渲染时使用 `escapeHtml`。
+5. **零提交密钥**：严禁创建、修改或提交包含真实凭据的 `.env`、`.dev.vars` 或硬编码 Webhook URL / Token。
+
+## 2. Cloudflare Workers 代码与风格约束
+
+- **随机数**：禁止 `Math.random()`，统一使用 `crypto.getRandomValues()`（`generateRandomToken`）。
+- **环境变量**：禁止访问 `process.env`，统一从 Worker `env: Env` 参数读取，且保持 `src/` 仅依赖 `@cloudflare/workers-types`（由 `tsconfig.json` 隔离）。
+- **异步安全**：禁止悬空 Promise（`@typescript-eslint/no-floating-promises`），禁止 `ctx.passThroughOnException()`，禁止 `any`。
+- **格式化**：保持 Prettier 规范（单引号、分号、2 空格、行宽 110），修改文件后执行 `npm run format`。
+
+## 3. 提交前必跑质量门禁
+
+每次完成功能开发或修复后，**必须运行并全部通过一键门禁**：
+
+```bash
+npm run check
+```
+
+（依次执行：`format:check` → `lint` → `typecheck` → `test` → `wrangler deploy --dry-run`）。未获用户明确指令前，**切勿执行正式线上 `npm run deploy`**。

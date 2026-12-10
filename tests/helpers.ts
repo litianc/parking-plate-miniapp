@@ -1,0 +1,81 @@
+import type { Env } from '../src/types';
+
+export class MemoryKV {
+  private store = new Map<string, { value: string; expiresAt?: number; ttlSeconds?: number }>();
+
+  async get(key: string, type?: 'text' | 'json'): Promise<unknown> {
+    const item = this.store.get(key);
+    if (!item) return null;
+    if (item.expiresAt && item.expiresAt <= Date.now()) {
+      this.store.delete(key);
+      return null;
+    }
+    if (type === 'json') {
+      return JSON.parse(item.value) as unknown;
+    }
+    return item.value;
+  }
+
+  async put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> {
+    const expiresAt = options?.expirationTtl ? Date.now() + options.expirationTtl * 1000 : undefined;
+    this.store.set(key, {
+      value: String(value),
+      expiresAt,
+      ttlSeconds: options?.expirationTtl,
+    });
+  }
+
+  async delete(key: string): Promise<void> {
+    this.store.delete(key);
+  }
+
+  async list(options?: {
+    prefix?: string;
+  }): Promise<{ keys: Array<{ name: string }>; list_complete: boolean; cacheStatus: null }> {
+    const prefix = options?.prefix ?? '';
+    const now = Date.now();
+    const keys: Array<{ name: string }> = [];
+    for (const [k, v] of this.store.entries()) {
+      if (v.expiresAt && v.expiresAt <= now) {
+        this.store.delete(k);
+        continue;
+      }
+      if (k.startsWith(prefix)) {
+        keys.push({ name: k });
+      }
+    }
+    return { keys, list_complete: true, cacheStatus: null };
+  }
+
+  inspectRawEntry(key: string): { value: string; expiresAt?: number; ttlSeconds?: number } | undefined {
+    return this.store.get(key);
+  }
+
+  dumpAllValues(): string[] {
+    return Array.from(this.store.values()).map((v) => v.value);
+  }
+}
+
+export function createTestEnv(overrides: Partial<Env> = {}): { env: Env; kv: MemoryKV } {
+  const kv = new MemoryKV();
+  const env: Env = {
+    MOVE_CAR_KV: kv as unknown as KVNamespace,
+    ADMIN_PASSWORD: 'test-super-secret-admin-pwd',
+    PUBLIC_BASE_URL: 'https://car.litianc.cn',
+    DEFAULT_PLATE_TOKEN: 'i8_beijing_secret_plate_token_2026',
+    FEISHU_WEBHOOK_URL: 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-123',
+    FEISHU_WEBHOOK_SECRET: 'feishu-sign-secret-xyz',
+    PUSHPLUS_TOKEN: 'pushplus-secret-token-abc',
+    PUSHPLUS_TOPIC: 'family_i8_group',
+    ...overrides,
+  };
+  return { env, kv };
+}
+
+export function createExecutionContext(): ExecutionContext {
+  return {
+    waitUntil: () => {},
+    passThroughOnException: () => {},
+    props: {},
+  } as unknown as ExecutionContext;
+}

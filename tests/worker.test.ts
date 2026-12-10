@@ -1,75 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildAmapUrl, buildGeoPoint, wgs84ToGcj02 } from '../src/geo';
 import worker from '../src/index';
-import { buildFeishuPayload, buildFeishuSign, buildPushPlusPayload, dispatchNotifications } from '../src/notify';
+import {
+  buildFeishuPayload,
+  buildFeishuSign,
+  buildPushPlusPayload,
+  dispatchNotifications,
+} from '../src/notify';
 import { generateQrMatrix, renderQrSvg } from '../src/qrcode';
-import type { Env, MoveRequestRecord } from '../src/types';
+import type { MoveRequestRecord } from '../src/types';
+import { createExecutionContext, createTestEnv } from './helpers';
 
-class MemoryKV {
-  private store = new Map<string, { value: string; expiresAt?: number }>();
-
-  async get(key: string, type?: 'text' | 'json'): Promise<unknown> {
-    const item = this.store.get(key);
-    if (!item) return null;
-    if (item.expiresAt && item.expiresAt <= Date.now()) {
-      this.store.delete(key);
-      return null;
-    }
-    if (type === 'json') {
-      return JSON.parse(item.value);
-    }
-    return item.value;
-  }
-
-  async put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> {
-    const expiresAt = options?.expirationTtl ? Date.now() + options.expirationTtl * 1000 : undefined;
-    this.store.set(key, { value: String(value), expiresAt });
-  }
-
-  async delete(key: string): Promise<void> {
-    this.store.delete(key);
-  }
-
-  async list(options?: { prefix?: string }): Promise<{ keys: Array<{ name: string }>; list_complete: boolean; cacheStatus: null }> {
-    const prefix = options?.prefix ?? '';
-    const now = Date.now();
-    const keys: Array<{ name: string }> = [];
-    for (const [k, v] of this.store.entries()) {
-      if (v.expiresAt && v.expiresAt <= now) {
-        this.store.delete(k);
-        continue;
-      }
-      if (k.startsWith(prefix)) {
-        keys.push({ name: k });
-      }
-    }
-    return { keys, list_complete: true, cacheStatus: null };
-  }
-}
-
-function createTestEnv(overrides: Partial<Env> = {}): Env {
-  return {
-    MOVE_CAR_KV: new MemoryKV() as unknown as KVNamespace,
-    ADMIN_PASSWORD: 'test-super-secret-admin-pwd',
-    PUBLIC_BASE_URL: 'https://car.litianc.cn',
-    DEFAULT_PLATE_TOKEN: 'i8_beijing_secret_plate_token_2026',
-    FEISHU_WEBHOOK_URL: 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-123',
-    FEISHU_WEBHOOK_SECRET: 'feishu-sign-secret-xyz',
-    PUSHPLUS_TOKEN: 'pushplus-secret-token-abc',
-    PUSHPLUS_TOPIC: 'family_i8_group',
-    ...overrides,
-  };
-}
-
-function createExecutionContext(): ExecutionContext {
-  return {
-    waitUntil: () => {},
-    passThroughOnException: () => {},
-    props: {},
-  } as unknown as ExecutionContext;
-}
-
-describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
+describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
@@ -85,7 +27,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
   });
 
   it('1. Root / and invalid /c/bad return neutral minimal 404 without exposing vehicle info', async () => {
-    const env = createTestEnv();
+    const { env } = createTestEnv();
     const ctx = createExecutionContext();
 
     const rootRes = await worker.fetch(new Request('https://car.litianc.cn/'), env, ctx);
@@ -104,7 +46,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
   });
 
   it('2. Public scan page is <25KB, zero external CDNs, and never exposes owner phone or secrets', async () => {
-    const env = createTestEnv();
+    const { env } = createTestEnv();
     const ctx = createExecutionContext();
 
     const scanRes = await worker.fetch(
@@ -153,7 +95,11 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(notifyRes.status).toBe(200);
-    const notifyData = (await notifyRes.json()) as { ok: boolean; requestId: string; confirmToken?: string };
+    const notifyData = await notifyRes.json<{
+      ok: boolean;
+      requestId: string;
+      confirmToken?: string;
+    }>();
     expect(notifyData.ok).toBe(true);
     expect(notifyData.confirmToken).toBeUndefined();
 
@@ -164,14 +110,13 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     );
     expect(statusRes.status).toBe(200);
     const statusText = await statusRes.text();
-    expect(statusText).not.toContain('13800138000'); // Even requester callback phone is hidden from public status polling
+    expect(statusText).not.toContain('13800138000');
     expect(statusText).not.toContain('confirmToken');
     expect(statusText).not.toContain(env.ADMIN_PASSWORD!);
     expect(statusText).not.toContain(env.PUSHPLUS_TOKEN!);
   });
 
   it('3. WGS-84 -> GCJ-02 Mars coordinate conversion is accurate on Beijing coordinates', () => {
-    // Beijing Tiananmen Square (~39.9087, 116.3975 WGS-84 -> ~39.9101, 116.4037 GCJ-02)
     const tiananmen = wgs84ToGcj02(39.908722, 116.397499);
     const dLat = tiananmen.gcjLat - 39.908722;
     const dLng = tiananmen.gcjLng - 116.397499;
@@ -180,7 +125,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     expect(dLng).toBeGreaterThan(0.0058);
     expect(dLng).toBeLessThan(0.0066);
 
-    // Beijing Chaoyang CBD (~39.9219, 116.4435)
     const chaoyang = buildGeoPoint(39.9219, 116.4435, 12.4);
     expect(chaoyang).toBeDefined();
     expect(chaoyang!.gcjLat).toBeCloseTo(39.9233, 3);
@@ -191,14 +135,13 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     expect(amap).toContain(`${chaoyang!.gcjLng},${chaoyang!.gcjLat}`);
     expect(amap).toContain('coordinate=gaode');
 
-    // Out of China coordinates remain untouched
     const overseas = wgs84ToGcj02(37.7749, -122.4194);
     expect(overseas.gcjLat).toBe(37.7749);
     expect(overseas.gcjLng).toBe(-122.4194);
   });
 
   it('4. Enforces no-location delay, 60s cooldown, daily limit, 30-day blocklist, and admin unblock', async () => {
-    const env = createTestEnv();
+    const { env } = createTestEnv();
     const ctx = createExecutionContext();
     const headersA = {
       'content-type': 'application/json',
@@ -206,7 +149,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       'user-agent': 'DeviceA-Android',
     };
 
-    // 4a. Without location and without waiting -> rejected with 425 + signed delayTicket
     const earlyRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/notify', {
         method: 'POST',
@@ -221,17 +163,16 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(earlyRes.status).toBe(425);
-    const earlyData = (await earlyRes.json()) as {
+    const earlyData = await earlyRes.json<{
       ok: boolean;
       code: string;
       waitSeconds: number;
       delayTicket: string;
-    };
+    }>();
     expect(earlyData.code).toBe('NO_LOC_DELAY_REQUIRED');
     expect(earlyData.waitSeconds).toBe(25);
     expect(earlyData.delayTicket).toBeTruthy();
 
-    // Advance 25s and retry without location -> succeeds!
     vi.advanceTimersByTime(25 * 1000);
     const afterDelayRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/notify', {
@@ -249,7 +190,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     );
     expect(afterDelayRes.status).toBe(200);
 
-    // 4b. Immediate second send within 60s cooldown -> 429 COOLDOWN
     vi.advanceTimersByTime(15 * 1000);
     const cooldownRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/notify', {
@@ -266,11 +206,10 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(cooldownRes.status).toBe(429);
-    const cooldownData = (await cooldownRes.json()) as { code: string; retryAfter: number };
+    const cooldownData = await cooldownRes.json<{ code: string; retryAfter: number }>();
     expect(cooldownData.code).toBe('COOLDOWN');
     expect(cooldownData.retryAfter).toBe(45);
 
-    // 4c. Lower dailyLimit to 2 via admin, send 2nd allowed request after cooldown, verify 3rd hits DAILY_LIMIT
     const loginRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/admin/login', {
         method: 'POST',
@@ -292,7 +231,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
 
-    vi.advanceTimersByTime(50 * 1000); // Past 60s cooldown
+    vi.advanceTimersByTime(50 * 1000);
     const secondRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/notify', {
         method: 'POST',
@@ -308,9 +247,9 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(secondRes.status).toBe(200);
-    const secondData = (await secondRes.json()) as { requestId: string };
+    const secondData = await secondRes.json<{ requestId: string }>();
 
-    vi.advanceTimersByTime(65 * 1000); // Past cooldown, but daily count is now 2
+    vi.advanceTimersByTime(65 * 1000);
     const dailyLimitRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/notify', {
         method: 'POST',
@@ -326,13 +265,12 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(dailyLimitRes.status).toBe(429);
-    expect(((await dailyLimitRes.json()) as { code: string }).code).toBe('DAILY_LIMIT');
+    const dailyJson = await dailyLimitRes.json<{ code: string }>();
+    expect(dailyJson.code).toBe('DAILY_LIMIT');
 
-    // 4d. Block device for 30 days via owner confirm endpoint, verify 403 BLOCKED, then admin unblock
-    const storedReq = (await env.MOVE_CAR_KV.get(`req:${secondData.requestId}`, 'json')) as MoveRequestRecord;
+    const storedReq = await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${secondData.requestId}`, 'json');
     expect(storedReq).toBeTruthy();
 
-    // Raise dailyLimit so we test BLOCKED rather than DAILY_LIMIT
     await worker.fetch(
       new Request('https://car.litianc.cn/api/admin/settings', {
         method: 'POST',
@@ -348,8 +286,8 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          requestId: storedReq.id,
-          token: storedReq.confirmToken,
+          requestId: storedReq!.id,
+          token: storedReq!.confirmToken,
           action: 'block_device',
           reason: '恶意反复扫码测试',
         }),
@@ -375,14 +313,14 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(blockedAttempt.status).toBe(403);
-    expect(((await blockedAttempt.json()) as { code: string }).code).toBe('BLOCKED');
+    const blockedJson = await blockedAttempt.json<{ code: string }>();
+    expect(blockedJson.code).toBe('BLOCKED');
 
-    // Admin unblock restores access
     const unblockRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/admin/unblock', {
         method: 'POST',
         headers: { 'content-type': 'application/json', cookie: adminCookie },
-        body: JSON.stringify({ deviceHash: storedReq.deviceHash }),
+        body: JSON.stringify({ deviceHash: storedReq!.deviceHash }),
       }),
       env,
       ctx,
@@ -407,7 +345,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
   });
 
   it('5. Full lifecycle: request creation -> owner claim -> family duplicate-claim awareness -> completion sync', async () => {
-    const env = createTestEnv();
+    const { env } = createTestEnv();
     const ctx = createExecutionContext();
 
     const createRes = await worker.fetch(
@@ -431,10 +369,9 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(createRes.status).toBe(200);
-    const { requestId } = (await createRes.json()) as { requestId: string };
-    const stored = (await env.MOVE_CAR_KV.get(`req:${requestId}`, 'json')) as MoveRequestRecord;
+    const { requestId } = await createRes.json<{ requestId: string }>();
+    const stored = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${requestId}`, 'json'))!;
 
-    // Invalid confirm token on /r/:id returns 404
     const badConfirmPage = await worker.fetch(
       new Request(`https://car.litianc.cn/r/${requestId}?t=wrong_token`),
       env,
@@ -442,7 +379,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     );
     expect(badConfirmPage.status).toBe(404);
 
-    // Valid confirm token opens owner page showing callback tel: link & Amap GCJ-02 link
     const ownerPage = await worker.fetch(
       new Request(`https://car.litianc.cn/r/${requestId}?t=${stored.confirmToken}`),
       env,
@@ -453,7 +389,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     expect(ownerHtml).toContain('tel:13912345678');
     expect(ownerHtml).toContain('uri.amap.com/marker');
 
-    // Step A: Owner claims first
     const ownerClaimRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/owner/respond', {
         method: 'POST',
@@ -471,28 +406,24 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(ownerClaimRes.status).toBe(200);
-    const ownerClaimJson = (await ownerClaimRes.json()) as {
+    const ownerClaimJson = await ownerClaimRes.json<{
       ok: boolean;
       previousClaimedBy?: string;
       request: { status: string; claimedBy: string; eta: string; ownerReply: string };
-    };
+    }>();
     expect(ownerClaimJson.previousClaimedBy).toBeUndefined();
     expect(ownerClaimJson.request.status).toBe('claimed');
     expect(ownerClaimJson.request.claimedBy).toBe('车主');
 
-    // Requester polling immediately reflects owner claim + ETA + reply
-    const poll1 = await worker.fetch(
-      new Request(`https://car.litianc.cn/api/status/${requestId}`),
-      env,
-      ctx,
-    );
-    const poll1Json = (await poll1.json()) as { request: { status: string; claimedBy: string; eta: string; ownerReply: string } };
+    const poll1 = await worker.fetch(new Request(`https://car.litianc.cn/api/status/${requestId}`), env, ctx);
+    const poll1Json = await poll1.json<{
+      request: { status: string; claimedBy: string; eta: string; ownerReply: string };
+    }>();
     expect(poll1Json.request.status).toBe('claimed');
     expect(poll1Json.request.claimedBy).toBe('车主');
     expect(poll1Json.request.eta).toBe('约 3 分钟');
     expect(poll1Json.request.ownerReply).toBe('感谢提醒！马上下来看充电桩');
 
-    // Step B: Family member opens confirm link -> sees already claimed state; if they also tap claim, API surfaces previousClaimedBy
     const familyOpenPage = await worker.fetch(
       new Request(`https://car.litianc.cn/r/${requestId}?t=${stored.confirmToken}`),
       env,
@@ -518,11 +449,10 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       env,
       ctx,
     );
-    const familyClaimJson = (await familyClaimRes.json()) as { previousClaimedBy?: string; message: string };
+    const familyClaimJson = await familyClaimRes.json<{ previousClaimedBy?: string; message: string }>();
     expect(familyClaimJson.previousClaimedBy).toBe('车主');
     expect(familyClaimJson.message).toContain('此前 车主 已接单');
 
-    // Step C: Mark completed -> syncs to requester status API
     const completeRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/owner/respond', {
         method: 'POST',
@@ -538,12 +468,8 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     );
     expect(completeRes.status).toBe(200);
 
-    const poll2 = await worker.fetch(
-      new Request(`https://car.litianc.cn/api/status/${requestId}`),
-      env,
-      ctx,
-    );
-    const poll2Json = (await poll2.json()) as { request: { status: string; completedAt?: number } };
+    const poll2 = await worker.fetch(new Request(`https://car.litianc.cn/api/status/${requestId}`), env, ctx);
+    const poll2Json = await poll2.json<{ request: { status: string; completedAt?: number } }>();
     expect(poll2Json.request.status).toBe('completed');
     expect(poll2Json.request.completedAt).toBeTypeOf('number');
   });
@@ -600,9 +526,8 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     expect(pushPlusPayload.template).toBe('markdown');
     expect(pushPlusPayload.content).toContain(confirmUrl);
 
-    // Resilience: if Feishu succeeds and PushPlus returns 500, Promise.allSettled records both cleanly
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const u = String(input);
+      const u = input instanceof Request ? input.url : input instanceof URL ? input.toString() : input;
       if (u.includes('pushplus')) {
         return new Response('upstream error', { status: 500 });
       }
@@ -610,7 +535,8 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const results = await dispatchNotifications(createTestEnv(), {
+    const { env } = createTestEnv();
+    const results = await dispatchNotifications(env, {
       settings: sampleSettings,
       request: sampleReq,
       confirmUrl,
@@ -629,7 +555,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     expect(qr.modules.length).toBe(qr.size);
     expect(qr.modules[0]!.length).toBe(qr.size);
 
-    // Verify 7x7 finder pattern at top-left, top-right, bottom-left + white separator border
     const assertFinderAt = (topRow: number, leftCol: number) => {
       for (let r = 0; r < 7; r++) {
         for (let c = 0; c < 7; c++) {
@@ -645,22 +570,18 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     assertFinderAt(0, qr.size - 7);
     assertFinderAt(qr.size - 7, 0);
 
-    // White separator lines around top-left finder (row 7 cols 0..7 and col 7 rows 0..7)
     for (let i = 0; i < 8; i++) {
       expect(qr.modules[7]![i]).toBe(false);
       expect(qr.modules[i]![7]).toBe(false);
     }
 
-    // Timing pattern alternation between finders (row 6 and col 6, indices 8..12)
     for (let i = 8; i <= 12; i++) {
       expect(qr.modules[6]![i]).toBe(i % 2 === 0);
       expect(qr.modules[i]![6]).toBe(i % 2 === 0);
     }
 
-    // Fixed dark module at (size - 8, 8)
     expect(qr.modules[qr.size - 8]![8]).toBe(true);
 
-    // Also test Alphanumeric mode & SVG output
     const alphaQr = generateQrMatrix('HTTPS://CAR.LITIANC.CN/C/I8TOKEN2026');
     expect(alphaQr.mode).toBe('alphanumeric');
 
@@ -670,17 +591,15 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
   });
 
   it('8. Admin login, settings update, printable plate styles, and 1-click plate token rotation', async () => {
-    const env = createTestEnv();
+    const { env } = createTestEnv();
     const ctx = createExecutionContext();
 
-    // Unauthenticated GET /admin shows login page, not dashboard secrets
     const unauthAdmin = await worker.fetch(new Request('https://car.litianc.cn/admin'), env, ctx);
     expect(unauthAdmin.status).toBe(200);
     const loginHtml = await unauthAdmin.text();
     expect(loginHtml).toContain('loginForm');
     expect(loginHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
 
-    // Wrong password returns 401
     const badLogin = await worker.fetch(
       new Request('https://car.litianc.cn/api/admin/login', {
         method: 'POST',
@@ -692,7 +611,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     );
     expect(badLogin.status).toBe(401);
 
-    // Valid login sets HttpOnly signed session cookie
     const okLogin = await worker.fetch(
       new Request('https://car.litianc.cn/api/admin/login', {
         method: 'POST',
@@ -705,10 +623,10 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     expect(okLogin.status).toBe(200);
     const setCookie = okLogin.headers.get('set-cookie')!;
     expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Strict');
     expect(setCookie).toContain('Secure');
     const cookieHeader = setCookie.split(';')[0]!;
 
-    // Update settings (hide plate, change mode to quick_back)
     const updateRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/admin/settings', {
         method: 'POST',
@@ -724,7 +642,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     );
     expect(updateRes.status).toBe(200);
 
-    // Check /admin/plate contains all 3 printable plate styles and real inline QR SVG
     const plateAdminRes = await worker.fetch(
       new Request('https://car.litianc.cn/admin/plate', { headers: { cookie: cookieHeader } }),
       env,
@@ -738,7 +655,6 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
     expect(adminHtml).toContain('1063');
     expect(adminHtml).toContain('650');
 
-    // Rotate plateToken with 1 click
     const oldToken = env.DEFAULT_PLATE_TOKEN!;
     const rotateRes = await worker.fetch(
       new Request('https://car.litianc.cn/api/admin/rotate-token', {
@@ -749,19 +665,13 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP', () => {
       ctx,
     );
     expect(rotateRes.status).toBe(200);
-    const rotateJson = (await rotateRes.json()) as { ok: boolean; plateToken: string; scanUrl: string };
+    const rotateJson = await rotateRes.json<{ ok: boolean; plateToken: string; scanUrl: string }>();
     expect(rotateJson.ok).toBe(true);
     expect(rotateJson.plateToken).not.toBe(oldToken);
 
-    // Old token immediately returns 404
-    const oldScanRes = await worker.fetch(
-      new Request(`https://car.litianc.cn/c/${oldToken}`),
-      env,
-      ctx,
-    );
+    const oldScanRes = await worker.fetch(new Request(`https://car.litianc.cn/c/${oldToken}`), env, ctx);
     expect(oldScanRes.status).toBe(404);
 
-    // New token immediately returns 200 with updated settings (hidden plate & updated title)
     const newScanRes = await worker.fetch(
       new Request(`https://car.litianc.cn/c/${rotateJson.plateToken}`),
       env,

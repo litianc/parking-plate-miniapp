@@ -2,9 +2,47 @@ import type { BlockedDeviceRecord, CarSettings, Env } from './types';
 
 export const ADMIN_COOKIE_NAME = 'i8_admin_session';
 export const THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60;
+export const MAX_JSON_BODY_BYTES = 8 * 1024; // 8 KB strict ceiling against memory DoS
+export const MAX_ADMIN_LOGIN_FAILURES = 5;
+export const ADMIN_LOGIN_LOCKOUT_SECONDS = 15 * 60; // 15 minutes
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 const encoder = new TextEncoder();
+
+function stripUnsafeControlAndBidiChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    const isAsciiControl =
+      (code >= 0x00 && code <= 0x08) ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0x7f;
+    const isBidiOverride = (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+    if (!isAsciiControl && !isBidiOverride) {
+      out += raw[i]!;
+    }
+  }
+  return out;
+}
+
+export function sanitizeSingleLineText(input: unknown, maxLength: number): string {
+  if (typeof input !== 'string') return '';
+  return stripUnsafeControlAndBidiChars(input)
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+}
+
+export function sanitizeMultilineText(input: unknown, maxLength: number): string {
+  if (typeof input !== 'string') return '';
+  return stripUnsafeControlAndBidiChars(input)
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .trim()
+    .slice(0, maxLength);
+}
 
 export function toHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -158,7 +196,7 @@ export function buildAdminSessionCookie(token: string, requestUrl: string): stri
     `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    'SameSite=Strict',
     `Max-Age=${SESSION_TTL_SECONDS}`,
   ];
   if (isHttps) {
@@ -169,13 +207,7 @@ export function buildAdminSessionCookie(token: string, requestUrl: string): stri
 
 export function buildClearAdminCookie(requestUrl: string): string {
   const isHttps = requestUrl.startsWith('https://');
-  const attrs = [
-    `${ADMIN_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    'Max-Age=0',
-  ];
+  const attrs = [`${ADMIN_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'SameSite=Strict', 'Max-Age=0'];
   if (isHttps) {
     attrs.push('Secure');
   }
@@ -183,11 +215,211 @@ export function buildClearAdminCookie(requestUrl: string): string {
 }
 
 export async function isAdminAuthorized(request: Request, env: Env): Promise<boolean> {
-  if (!env.ADMIN_PASSWORD) {
+  const configured = env.ADMIN_PASSWORD?.trim();
+  if (!configured) {
     return false;
   }
   const token = parseCookie(request.headers.get('cookie'), ADMIN_COOKIE_NAME);
-  return verifyAdminSessionToken(token, env.ADMIN_PASSWORD);
+  return verifyAdminSessionToken(token, configured);
+}
+
+/**
+ * Protects all state-mutating endpoints against Cross-Site Request Forgery (CSRF).
+ */
+export function verifySameOriginRequest(
+  request: Request,
+  env: Env,
+): { ok: true } | { ok: false; status: 403; code: 'CSRF_BLOCKED'; message: string } {
+  const secFetchSite = request.headers.get('sec-fetch-site');
+  if (secFetchSite && secFetchSite.toLowerCase() === 'cross-site') {
+    return {
+      ok: false,
+      status: 403,
+      code: 'CSRF_BLOCKED',
+      message: '拒绝跨站请求 (Sec-Fetch-Site)',
+    };
+  }
+
+  const allowedHosts = new Set<string>();
+  try {
+    allowedHosts.add(new URL(request.url).host.toLowerCase());
+  } catch {
+    // ignore malformed URL
+  }
+  if (env.PUBLIC_BASE_URL?.trim()) {
+    try {
+      allowedHosts.add(new URL(env.PUBLIC_BASE_URL.trim()).host.toLowerCase());
+    } catch {
+      // ignore malformed PUBLIC_BASE_URL
+    }
+  }
+
+  const origin = request.headers.get('origin');
+  if (origin) {
+    if (origin === 'null') {
+      return { ok: false, status: 403, code: 'CSRF_BLOCKED', message: '拒绝匿名沙箱来源请求' };
+    }
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (!allowedHosts.has(originHost)) {
+        return { ok: false, status: 403, code: 'CSRF_BLOCKED', message: '请求来源域名不匹配' };
+      }
+    } catch {
+      return { ok: false, status: 403, code: 'CSRF_BLOCKED', message: '无效的 Origin 请求头' };
+    }
+    return { ok: true };
+  }
+
+  const referer = request.headers.get('referer');
+  if (referer) {
+    try {
+      const refHost = new URL(referer).host.toLowerCase();
+      if (!allowedHosts.has(refHost)) {
+        return { ok: false, status: 403, code: 'CSRF_BLOCKED', message: 'Referer 来源域名不匹配' };
+      }
+    } catch {
+      return { ok: false, status: 403, code: 'CSRF_BLOCKED', message: '无效的 Referer 请求头' };
+    }
+  }
+
+  return { ok: true };
+}
+
+export type BoundedJsonResult<T> =
+  | { ok: true; data: T }
+  | {
+      ok: false;
+      status: 400 | 413 | 415;
+      code: 'BAD_JSON' | 'PAYLOAD_TOO_LARGE' | 'UNSUPPORTED_MEDIA_TYPE';
+      message: string;
+    };
+
+/**
+ * Enforces `Content-Type: application/json` and streams body up to `maxBytes`
+ * to prevent unbounded memory consumption or HTML form CSRF.
+ */
+export async function readBoundedJsonBody<T extends Record<string, unknown>>(
+  request: Request,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<BoundedJsonResult<T>> {
+  const contentType = request.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    return {
+      ok: false,
+      status: 415,
+      code: 'UNSUPPORTED_MEDIA_TYPE',
+      message: '请求头 Content-Type 必须为 application/json',
+    };
+  }
+
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declaredLen = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      return {
+        ok: false,
+        status: 413,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: `请求体超过最大安全限制 (${maxBytes} bytes)`,
+      };
+    }
+  }
+
+  if (!request.body) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BAD_JSON',
+      message: '请求体不能为空',
+    };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel();
+          return {
+            ok: false,
+            status: 413,
+            code: 'PAYLOAD_TOO_LARGE',
+            message: `请求体超过最大安全限制 (${maxBytes} bytes)`,
+          };
+        }
+        chunks.push(value);
+      }
+    }
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BAD_JSON',
+      message: '读取请求流失败',
+    };
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(merged);
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'BAD_JSON',
+        message: 'JSON 顶层结构必须为对象',
+      };
+    }
+    return { ok: true, data: parsed as T };
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BAD_JSON',
+      message: '无效的 JSON 格式',
+    };
+  }
+}
+
+export async function checkAdminLoginAllowed(
+  kv: KVNamespace,
+  deviceHash: string,
+): Promise<{ allowed: true } | { allowed: false; retryAfter: number; message: string }> {
+  const raw = await kv.get(`login_fail:${deviceHash}`);
+  const count = raw ? Number(raw) : 0;
+  if (Number.isFinite(count) && count >= MAX_ADMIN_LOGIN_FAILURES) {
+    return {
+      allowed: false,
+      retryAfter: ADMIN_LOGIN_LOCKOUT_SECONDS,
+      message: '管理口令连续错误次数过多，已临时锁定 15 分钟后再试',
+    };
+  }
+  return { allowed: true };
+}
+
+export async function recordAdminLoginFailure(kv: KVNamespace, deviceHash: string): Promise<number> {
+  const key = `login_fail:${deviceHash}`;
+  const raw = await kv.get(key);
+  const next = (raw ? Number(raw) || 0 : 0) + 1;
+  await kv.put(key, String(next), { expirationTtl: ADMIN_LOGIN_LOCKOUT_SECONDS });
+  return next;
+}
+
+export async function clearAdminLoginFailures(kv: KVNamespace, deviceHash: string): Promise<void> {
+  await kv.delete(`login_fail:${deviceHash}`);
 }
 
 export async function computeDeviceHash(request: Request): Promise<string> {
@@ -216,7 +448,13 @@ export async function checkDeviceAllowed(
   now = Date.now(),
 ): Promise<
   | { allowed: true }
-  | { allowed: false; status: number; code: 'BLOCKED' | 'COOLDOWN' | 'DAILY_LIMIT'; message: string; retryAfter?: number }
+  | {
+      allowed: false;
+      status: number;
+      code: 'BLOCKED' | 'COOLDOWN' | 'DAILY_LIMIT';
+      message: string;
+      retryAfter?: number;
+    }
 > {
   const blocked = await kv.get<BlockedDeviceRecord>(`block:${deviceHash}`, 'json');
   if (blocked && blocked.expiresAt > now) {
@@ -289,27 +527,25 @@ export async function blockDevice(
   now = Date.now(),
 ): Promise<BlockedDeviceRecord> {
   const record: BlockedDeviceRecord = {
-    deviceHash,
-    reason: reason.slice(0, 120) || '车主手动拉黑',
+    deviceHash: sanitizeSingleLineText(deviceHash, 64),
+    reason: sanitizeSingleLineText(reason, 120) || '车主手动拉黑',
     requestId,
     blockedAt: now,
     expiresAt: now + THIRTY_DAYS_SECONDS * 1000,
   };
-  await kv.put(`block:${deviceHash}`, JSON.stringify(record), {
+  await kv.put(`block:${record.deviceHash}`, JSON.stringify(record), {
     expirationTtl: THIRTY_DAYS_SECONDS,
   });
   return record;
 }
 
 export async function unblockDevice(kv: KVNamespace, deviceHash: string): Promise<void> {
-  await kv.delete(`block:${deviceHash}`);
+  await kv.delete(`block:${sanitizeSingleLineText(deviceHash, 64)}`);
 }
 
 export async function listBlockedDevices(kv: KVNamespace, now = Date.now()): Promise<BlockedDeviceRecord[]> {
   const list = await kv.list({ prefix: 'block:' });
-  const records = await Promise.all(
-    list.keys.map((k) => kv.get<BlockedDeviceRecord>(k.name, 'json')),
-  );
+  const records = await Promise.all(list.keys.map((k) => kv.get<BlockedDeviceRecord>(k.name, 'json')));
   return records
     .filter((r): r is BlockedDeviceRecord => Boolean(r && r.expiresAt > now))
     .sort((a, b) => b.blockedAt - a.blockedAt);

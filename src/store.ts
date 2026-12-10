@@ -136,7 +136,10 @@ export async function updateRequestRecord(kv: KVNamespace, record: MoveRequestRe
   });
 }
 
-export async function getRequestRecord(kv: KVNamespace, requestId: string): Promise<MoveRequestRecord | null> {
+export async function getRequestRecord(
+  kv: KVNamespace,
+  requestId: string,
+): Promise<MoveRequestRecord | null> {
   if (!requestId || !/^[A-Za-z0-9_-]{6,64}$/.test(requestId)) {
     return null;
   }

@@ -810,7 +810,6 @@ tr:last-child td{border-bottom:0}
           ? '<a href="/">← 返回介绍主页</a>'
           : '<a href="#demo">双端 Demo</a><a href="#compare">方案对比</a><a href="#features">核心特性</a><a href="#plates">码牌预览</a><a href="#security">安全边界</a>'
       }
-      <a class="nav-ext" href="https://litianc.cn" target="_blank" rel="noopener">骁哥主页 ↗</a>
       <a class="nav-ext" href="https://github.com/litianc/parking-plate-miniapp" target="_blank" rel="noopener">GitHub ↗</a>
     </nav>
   </div>
@@ -821,7 +820,6 @@ ${showcaseBodyHtml}
 <footer class="footer">
   <div class="container">
     <div class="footer-links">
-      <a href="https://litianc.cn" target="_blank" rel="noopener">骁哥个人博客 (litianc.cn)</a>
       <a href="https://github.com/litianc/parking-plate-miniapp" target="_blank" rel="noopener">GitHub 开源仓库</a>
       <a href="/demo">全屏双端沙盒 Demo</a>
     </div>

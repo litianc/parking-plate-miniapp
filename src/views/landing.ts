@@ -11,14 +11,14 @@ import {
 import { renderOwnerConfirmPage } from './owner';
 import { renderRequesterPage } from './requester';
 
-const DEMO_CAR_TITLE = '理想 i8 · 演示车辆';
-const DEMO_MASKED_PLATE = '京A·D***8';
-const DEMO_SLOGAN = '临时停靠给您添麻烦了，扫码免关注直连通知，收到马上下来挪车';
+const DEMO_CAR_TITLE = '新能源 SUV · Demo 模拟车辆';
+const DEMO_MASKED_PLATE = '沪A·D***8';
+const DEMO_SLOGAN = '临时停靠给您添麻烦了，不留明文号，扫码免关注直连通知，收到马上下来挪车';
 // Keep hyphenated virtual number so static zero-raw-phone audit in tests never trips on literals
 const DEMO_CONTACT_DISPLAY = '138-0000-8888';
 const DEMO_CONTACT_MASKED = '138****8888';
-const DEMO_LAT = 39.9928;
-const DEMO_LNG = 116.4701;
+const DEMO_LAT = 31.2304;
+const DEMO_LNG = 121.4737;
 
 const DEMO_SETTINGS: CarSettings = {
   carTitle: DEMO_CAR_TITLE,
@@ -39,7 +39,7 @@ const DEMO_SETTINGS: CarSettings = {
 };
 
 const DEMO_REQUESTER_SHIM = `<script>(function(){
-try{sessionStorage.removeItem('i8_req_demo_preview_only')}catch(e){}
+try{sessionStorage.removeItem('mm_req_demo_preview_only')}catch(e){}
 var q=new URLSearchParams(location.search);
 window.__DEMO_GEO_MODE__=q.get('geo')==='basement'?'basement':'ok';
 var bAttempts=0;
@@ -197,9 +197,12 @@ export function renderDemoOwnerPage(searchParams: URLSearchParams): string {
   return html.replace('<script>', `${DEMO_OWNER_SHIM}<script>`);
 }
 
-export function renderLandingPage(mode: 'landing' | 'demo' = 'landing'): string {
+export function renderLandingPage(mode: 'landing' | 'demo' = 'landing', publicBaseUrl?: string): string {
   const isDemoOnly = mode === 'demo';
-  const demoQrSvg = renderQrSvg('https://car.litianc.cn/demo', {
+  const demoQrTarget = publicBaseUrl
+    ? `${publicBaseUrl.replace(/\/+$/, '')}/demo`
+    : 'https://maskmove.example/demo';
+  const demoQrSvg = renderQrSvg(demoQrTarget, {
     margin: 2,
     darkColor: '#0f172a',
     lightColor: '#ffffff',
@@ -212,10 +215,10 @@ export function renderLandingPage(mode: 'landing' | 'demo' = 'landing'): string 
   <div class="container">
     <div class="demo-head">
       <div>
-        <div class="demo-badge">🧪 最新代码实时双端沙盒 · 100% Mock 演示（非车主真实码牌与手机号）</div>
+        <div class="demo-badge">🧪 隐号挪车 · MaskMove 实时双端沙盒 · 100% Mock 模拟数据（不含任何真实车主信息）</div>
         <h2>左右分屏互动演示：扫码方 × 车主实时协同</h2>
         <p class="demo-sub">
-          左侧直接运行线上同源 <code>renderRequesterPage()</code>，右侧实时渲染微信 PushPlus 卡片与 <code>renderOwnerConfirmPage()</code>。点按体验 0 秒通知、30 秒语音叫醒、主动勾号/临时换号，以及地库晚到补定位全闭环。
+          左侧以 <strong>Demo 模拟车辆（${DEMO_CAR_TITLE} · ${DEMO_MASKED_PLATE}）</strong> 直接运行同源 <code>renderRequesterPage()</code>，右侧实时渲染微信 PushPlus 卡片与 <code>renderOwnerConfirmPage()</code>。点按体验 0 秒通知、30 秒语音叫醒、主动勾号/临时换号，以及地库晚到补定位全闭环。
         </p>
       </div>
       <div class="demo-actions">
@@ -251,7 +254,7 @@ export function renderLandingPage(mode: 'landing' | 'demo' = 'landing'): string 
         <div class="phone-shell">
           <div class="phone-notch">
             <span class="dot-cam"></span>
-            <span class="bar-title">微信 · 扫码联系车主</span>
+            <span class="bar-title">微信 · 隐号挪车 MaskMove</span>
             <span class="tag-mock">MOCK</span>
           </div>
           <iframe id="reqFrame" class="phone-frame" src="/demo/requester" title="扫码挪车人端实时演示"></iframe>
@@ -293,10 +296,10 @@ export function renderLandingPage(mode: 'landing' | 'demo' = 'landing'): string 
   <div class="hero-glow"></div>
   <div class="container hero-inner">
     <div class="hero-copy">
-      <div class="eyebrow">LI AUTO i8 · CLOUDFLARE WORKERS + KV · ZERO-AD PRIVACY PLATE</div>
-      <h1>把前挡风玻璃上的手机号，<br>变成<span>隐身、强提醒、秒回执</span>的边缘数字门牌</h1>
+      <div class="eyebrow">隐号挪车 · MASKMOVE · CLOUDFLARE WORKERS + KV</div>
+      <h1>不留明文号，<span>安全扫码挪车</span><br>把车窗手机号藏进隐私边缘码牌</h1>
       <p class="hero-lead">
-        为家庭私家车打造的无广告、零手机号暴露、90 秒渐进必达的扫码挪车系统。
+        <strong>隐号挪车（MaskMove）</strong>隐藏车主的手机号与个人联系方式（保留清晰可见的车牌核对信息），打造零广告、免关注、90 秒渐进必达的扫码挪车工具。
         微信扫一扫 0 秒直达通知车主，支持飞书 + PushPlus 多渠道并发、30 秒语音电话叫醒、车主接单可控开放电话，以及纯离线 300 DPI / A4 实体码牌一键生成。
       </p>
       <div class="hero-ctas">
@@ -309,7 +312,7 @@ export function renderLandingPage(mode: 'landing' | 'demo' = 'landing'): string 
       <div class="m-card">
         <div class="m-val">&lt; 25 KB</div>
         <div class="m-lbl">零 CDN 外链扫码页</div>
-        <div class="m-sub">北京地下车库弱信号秒开，CSP 默认锁死</div>
+        <div class="m-sub">地下车库弱信号秒开，CSP 默认锁死</div>
       </div>
       <div class="m-card">
         <div class="m-val">0s → 30s → +60s</div>
@@ -317,13 +320,13 @@ export function renderLandingPage(mode: 'landing' | 'demo' = 'landing'): string 
         <div class="m-sub">免费推送 → 语音叫醒 → 兜底电话解锁</div>
       </div>
       <div class="m-card">
-        <div class="m-val">6 条红线 · 20 测试</div>
-        <div class="m-lbl">安全与隐私工程门禁</div>
-        <div class="m-sub">Tier-1 号码隔离、AST 禁词、CSRF 与 8KB 限流</div>
+        <div class="m-val">Tier-1 隐私隔离</div>
+        <div class="m-lbl">车主手机号零明文暴露</div>
+        <div class="m-sub">仅存 Secret、AST 禁词拦截、CSRF 与 8KB 限流</div>
       </div>
       <div class="m-card">
         <div class="m-val">0 元 / 月</div>
-        <div class="m-lbl">Serverless 边缘部署</div>
+        <div class="m-lbl">Serverless 边缘自托管</div>
         <div class="m-sub">Cloudflare Workers + KV 免费额度即可跑满</div>
       </div>
     </div>
@@ -347,7 +350,7 @@ ${demoSectionHtml}
             <th>传统纸质 / 翻盖号牌</th>
             <th>商业推广挪车码小程序</th>
             <th>交管 12123 / 支付宝挪车</th>
-            <th class="col-hl">本项目（Cloudflare 边缘方案）</th>
+            <th class="col-hl">隐号挪车 · MaskMove（自托管方案）</th>
           </tr>
         </thead>
         <tbody>
@@ -428,7 +431,7 @@ ${demoSectionHtml}
       <article class="f-card">
         <div class="f-ico">🪪</div>
         <h3>纯离线 300 DPI / A4 码牌生成器</h3>
-        <p>自研零依赖 TypeScript ISO/IEC 18004 二维码矩阵引擎，管理后台内置 3 款理想 i8 主题样式，一键导出 1063×650 PNG 或 A4 1:1 双卡虚线裁切打印图纸。</p>
+        <p>自研零依赖 TypeScript ISO/IEC 18004 二维码矩阵引擎，管理后台内置 3 款适配任意车型的精致主题样式，一键导出 1063×650 PNG 或 A4 1:1 双卡虚线裁切打印图纸。</p>
       </article>
     </div>
   </div>
@@ -438,11 +441,11 @@ ${demoSectionHtml}
   <div class="container">
     <div class="sec-head">
       <span class="sec-tag">PRINTABLE PLATES</span>
-      <h2>3 款理想 i8 专属车窗挪车牌实时切换预览</h2>
-      <p>下方展示为演示车辆（<code>${DEMO_CAR_TITLE} · ${DEMO_MASKED_PLATE}</code>），二维码指向公开演示页 <code>/demo</code>，不暴露生产车牌与私钥。</p>
+      <h2>3 款精致车窗挪车牌实时切换预览</h2>
+      <p>适配任意私家车型与前挡风格。下方展示为 Demo 模拟车辆（<code>${DEMO_CAR_TITLE} · ${DEMO_MASKED_PLATE}</code>），二维码指向公开演示页 <code>/demo</code>，不暴露任何真实车主配置。</p>
     </div>
     <div class="plate-switcher">
-      <button type="button" class="ps-btn active" data-style="obsidian">1. 星环暗夜黑（星环光带）</button>
+      <button type="button" class="ps-btn active" data-style="obsidian">1. 星环暗夜黑（流光金带）</button>
       <button type="button" class="ps-btn" data-style="glacier">2. 极简冰川白（省墨友好）</button>
       <button type="button" class="ps-btn" data-style="family">3. 暖心家庭风（亲和提示）</button>
     </div>
@@ -451,13 +454,13 @@ ${demoSectionHtml}
         <div class="ring-bar"></div>
         <div class="p-left">
           <div>
-            <div class="p-brand" id="plateBrand">LI AUTO i8 · 隐私直连挪车</div>
+            <div class="p-brand" id="plateBrand">隐号挪车 · MASKMOVE</div>
             <div class="p-title">${DEMO_CAR_TITLE}</div>
             <div class="p-badge">${DEMO_MASKED_PLATE}</div>
           </div>
           <div>
             <div class="p-slogan">${DEMO_SLOGAN}</div>
-            <div class="p-privacy">微信扫码体验互动演示 · 300 DPI 90×55mm 标准尺寸</div>
+            <div class="p-privacy">不留明文号 · 扫码体验互动演示 · 300 DPI 90×55mm</div>
           </div>
         </div>
         <div class="p-right">
@@ -499,7 +502,7 @@ ${demoSectionHtml}
       </div>
       <div class="s-item">
         <strong>06 · 5 道串行自动化门禁（<code>npm run check</code>）</strong>
-        <p>Prettier + 类型感知 ESLint + 双环境严格 <code>tsc</code>（隔离 Node API）+ 20 项 Vitest 安全契约与业务测试 + <code>wrangler deploy --dry-run</code>。</p>
+        <p>Prettier + 类型感知 ESLint + 双环境严格 <code>tsc</code>（隔离 Node API）+ Vitest 安全契约与业务自动化测试 + <code>wrangler deploy --dry-run</code>。</p>
       </div>
     </div>
   </div>
@@ -510,8 +513,8 @@ ${demoSectionHtml}
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${isDemoOnly ? '双端互动演示 · 理想 i8 隐私挪车牌' : '理想 i8 · 隐私挪车牌 | Cloudflare Workers 边缘开源工具'}</title>
-<meta name="description" content="零广告、零手机号暴露、90 秒渐进必达的理想 i8 北京私家车隐私挪车牌，基于 Cloudflare Workers + KV，内置双端实时互动 Demo 与 300 DPI 码牌生成器。">
+<title>${isDemoOnly ? '双端互动演示 · 隐号挪车 MaskMove' : '隐号挪车 · MaskMove — 不留明文号，安全扫码挪车'}</title>
+<meta name="description" content="隐号挪车 · MaskMove — 不留明文号，安全扫码挪车。隐藏车主手机号与个人联系方式，零广告、&lt;25KB 弱网秒开、90 秒分级叫醒兜底，基于 Cloudflare Workers + KV 零成本自托管。">
 <style>
 :root{
   --ocean:#1874CD;
@@ -802,7 +805,7 @@ tr:last-child td{border-bottom:0}
   <div class="container topbar-in">
     <a class="brand" href="/">
       <span class="brand-dot"></span>
-      <span>理想 i8 · 隐私直连挪车牌</span>
+      <span>隐号挪车 · MaskMove</span>
     </a>
     <nav class="nav">
       ${
@@ -823,7 +826,7 @@ ${showcaseBodyHtml}
       <a href="https://github.com/litianc/parking-plate-miniapp" target="_blank" rel="noopener">GitHub 开源仓库</a>
       <a href="/demo">全屏双端沙盒 Demo</a>
     </div>
-    <div>本主页与演示环境 100% 运行模拟 Mock 数据，不读写车主真实 KV、生产扫码私钥与个人联系方式。</div>
+    <div><strong>隐号挪车 · MaskMove</strong> — 不留明文号，安全扫码挪车 · 本主页与演示环境 100% 运行 Mock 模拟数据，与生产 KV 及真实车主配置完全隔离。</div>
   </div>
 </footer>
 
@@ -932,7 +935,7 @@ ${showcaseBodyHtml}
       card.innerHTML =
         '<div class="wx-head"><span class="wx-app">📞 PushPlus 自动语音外呼模拟</span><span>' + timeStr + '</span></div>' +
         '<div class="wx-title">系统来电：0592-3391712 语音播报</div>' +
-        '<div class="wx-line">“理想i8加急挪车提醒，扫码方已在车旁等待请查看微信或客户端。”</div>' +
+        '<div class="wx-line">“隐号挪车加急提醒，扫码方已在 Demo 模拟车辆旁等待，请查看微信或客户端。”</div>' +
         '<button type="button" class="wx-cta js-open-owner">👉 点此立即打开接单确认页</button>';
     } else {
       var title = (kind === 'loc' ? '[📍位置补充] ' : '') + req.scenarioLabel + ' | ' + DEMO_CAR + (req.hasLocation ? ' · 📍带定位' : '');
@@ -1164,7 +1167,7 @@ ${showcaseBodyHtml}
     if (reqFrame && reqFrame.contentWindow) {
       reqFrame.contentWindow.postMessage({ type: 'demo:geo-mode', mode: next }, window.location.origin);
     }
-    showToast(next === 'basement' ? '🅿️ 已切换地库模式：点发送将 0 秒先发出，随后 5 秒自动补传 GPS' : '📍 已切换正常模式：秒获取模拟北京望京 GPS 坐标');
+    showToast(next === 'basement' ? '🅿️ 已切换地库模式：点发送将 0 秒先发出，随后 5 秒自动补传 GPS' : '📍 已切换正常模式：秒获取模拟示例 GPS 坐标');
   }
 
   if (btnGeoOk) btnGeoOk.addEventListener('click', function() { setGeoMode('ok'); });
@@ -1215,7 +1218,7 @@ ${showcaseBodyHtml}
       for (var j = 0; j < psBtns.length; j++) psBtns[j].classList.remove('active');
       this.classList.add('active');
       if (plateCard) plateCard.className = 'plate-card ' + style;
-      if (plateBrand) plateBrand.textContent = style === 'family' ? 'LI AUTO i8 · 温馨临时停靠' : 'LI AUTO i8 · 隐私直连挪车';
+      if (plateBrand) plateBrand.textContent = style === 'family' ? '隐号挪车 · MASKMOVE · 温馨停靠' : '隐号挪车 · MASKMOVE';
     });
   }
 })();

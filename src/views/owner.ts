@@ -39,7 +39,7 @@ export function renderOwnerConfirmPage(
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <meta name="format-detection" content="telephone=yes">
-<title>车主接单确认 · ${escapeHtml(settings.carTitle)}</title>
+<title>车主接单确认 · ${escapeHtml(settings.carTitle)} · 隐号挪车 MaskMove</title>
 <style>
 :root{
   --bg:#0b0f14;--card:#141b25;--card2:#1b2432;--line:rgba(255,255,255,.1);
@@ -63,6 +63,7 @@ body{
   background:var(--card);border:1px solid var(--line);border-radius:18px;
   padding:16px;margin-bottom:14px;
 }
+.brand-tag{font-size:11.5px;color:#fcd34d;font-weight:700;letter-spacing:.06em;margin-bottom:6px}
 .top-meta{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--sub)}
 h1{margin:8px 0 4px;font-size:20px}
 .kv{margin-top:10px;padding:11px 12px;border-radius:12px;background:var(--card2);font-size:14px}
@@ -132,6 +133,7 @@ input[type="text"],input[type="tel"]{
   </div>
 
   <section class="card">
+    <div class="brand-tag">隐号挪车 · MaskMove · 车主接单协同</div>
     <div class="top-meta">
       <span>${escapeHtml(settings.carTitle)} ${settings.maskedPlate ? `(${escapeHtml(settings.maskedPlate)})` : ''}</span>
       <span>${formatBjTime(record.createdAt)}</span>

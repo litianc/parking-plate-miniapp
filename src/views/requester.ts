@@ -43,6 +43,9 @@ export function renderRequesterPage(
     settings.noLocDelaySeconds > 0
       ? `开启后立即送达；地库无定位将延迟 ${settings.noLocDelaySeconds} 秒防误触发送`
       : '顺带车旁位置方便车主找车；地库无信号同样 0 秒立即送达';
+  const pageTitle = settings.carTitle.includes('隐号挪车')
+    ? `${settings.carTitle} · MaskMove`
+    : `${settings.carTitle} · 隐号挪车 MaskMove`;
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -52,7 +55,7 @@ export function renderRequesterPage(
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#0b0f14">
 <meta name="format-detection" content="telephone=yes">
-<title>${escapeHtml(settings.carTitle)} · 扫码联系车主</title>
+<title>${escapeHtml(pageTitle)}</title>
 <style>
 :root{--bg:#0b0f14;--card:#131922;--card2:#19212d;--line:rgba(255,255,255,.09);--txt:#f3f4f6;--sub:#9ca3af;--gold:#f59e0b;--emerald:#10b981;--danger:#ef4444}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -126,7 +129,7 @@ textarea{resize:none;height:74px;margin-top:12px}
   <section class="hero">
     <div class="starring"></div>
     <div class="top-row">
-      <span class="brand-tag">LI AUTO i8 · 隐私直连挪车牌</span>
+      <span class="brand-tag">隐号挪车 · MaskMove</span>
       <span class="status-pill"><span class="dot ${modeDotClass}"></span>${escapeHtml(modeMeta.label)}</span>
     </div>
     <div class="title-row">
@@ -203,7 +206,7 @@ textarea{resize:none;height:74px;margin-top:12px}
     <button type="button" id="backFormBtn" class="btn-ghost">返回重新留言</button>
   </section>
 
-  <div class="foot">北京私家车隐私挪车服务 · 全程加密不留存个人轨迹</div>
+  <div class="foot">隐号挪车 · MaskMove · 不留明文号，安全扫码挪车</div>
 </div>
 
 <script>(function(){
@@ -212,7 +215,7 @@ var NO_LOC_DELAY = ${Number(settings.noLocDelaySeconds) || 0};
 var URGE_AFTER_SEC = ${Number(settings.urgeAfterSeconds) || 30};
 var FALLBACK_AFTER_URGE_SEC = ${Number(settings.fallbackAfterUrgeSeconds) || 60};
 var FALLBACK_ENABLED = ${fallbackEnabled ? 'true' : 'false'};
-var dt=${safeDelayTicketJson},ps=Date.now(),sc='blocked',dTm=null,pTm=null,uTk=null,cid='',cur=null,uBsy=false,up='',fbVer=0,shownPhone='',fbF=false,fbErr=false,cGeo=null,gSt='idle',gPr=null,sentGeo=false,sk='i8_req_'+PT,IDLE='🔔 一键通知车主挪车';
+var dt=${safeDelayTicketJson},ps=Date.now(),sc='blocked',dTm=null,pTm=null,uTk=null,cid='',cur=null,uBsy=false,up='',fbVer=0,shownPhone='',fbF=false,fbErr=false,cGeo=null,gSt='idle',gPr=null,sentGeo=false,sk='mm_req_'+PT,IDLE='🔔 一键通知车主挪车';
 var $=function(i){return document.getElementById(i)};
 var pills=document.querySelectorAll('#scenarioGroup .pill'),ni=$('noteInput'),pi=$('phoneInput'),lt=$('locToggle'),ld=$('locDesc'),sb=$('submitBtn'),cdb=$('cancelDelayBtn'),ab=$('alertBox'),fc=$('formCard'),stc=$('statusCard'),stt=$('stateTitle'),sts=$('stateSub'),sbx=$('stepBox'),s1=$('st1'),s2=$('st2'),s3=$('st3'),rb=$('replyBox'),pb=$('pollBadge'),ub=$('urgeBtn'),cc=$('contactCard'),cLbl=$('contactLbl'),cNum=$('contactNum'),ftb=$('fallbackTelBtn'),cpb=$('copyPhoneBtn'),uh=$('urgeHint'),bfb=$('backFormBtn');
 function showCC(phone,lbl){

@@ -84,7 +84,7 @@ export function buildBaiduMapsUrl(point: GeoPoint, label = '扫码求助位置')
       ? { bdLat: point.bdLat, bdLng: point.bdLng }
       : gcj02ToBd09(point.gcjLat, point.gcjLng);
   const title = encodeURIComponent(label);
-  return `https://api.map.baidu.com/marker?location=${bdLat},${bdLng}&title=${title}&content=${title}&output=html&coord_type=bd09ll&src=webapp.car.i8`;
+  return `https://api.map.baidu.com/marker?location=${bdLat},${bdLng}&title=${title}&content=${title}&output=html&coord_type=bd09ll&src=webapp.maskmove.car`;
 }
 
 export function buildAmapUrl(point: GeoPoint, label = '扫码求助位置'): string {

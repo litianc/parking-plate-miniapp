@@ -28,7 +28,7 @@ export function renderAdminLoginPage(hasPasswordConfigured: boolean): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>车主管理后台登录 · 理想 i8 隐私挪车牌</title>
+<title>车主管理后台登录 · 隐号挪车 MaskMove</title>
 <style>
 body{
   margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;
@@ -56,7 +56,7 @@ button{
 </head>
 <body>
 <div class="box">
-  <div class="tag">LI AUTO i8 · ADMIN</div>
+  <div class="tag">隐号挪车 · MASKMOVE ADMIN</div>
   <h1>车主管理与挪车牌生成台</h1>
   ${
     hasPasswordConfigured
@@ -140,7 +140,7 @@ export function renderAdminDashboardPage(params: {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>车主管理台 · ${escapeHtml(settings.carTitle)}</title>
+<title>车主管理台 · 隐号挪车 MaskMove · ${escapeHtml(settings.carTitle)}</title>
 <style>
 :root{
   --bg:#0b0f14;--card:#131a24;--card2:#1a2330;--line:rgba(255,255,255,.1);
@@ -311,8 +311,8 @@ th{color:var(--sub);font-weight:600}
 <div class="container">
   <div class="topbar">
     <div>
-      <div class="brand-sub">LI AUTO i8 · BEIJING PRIVATE CAR</div>
-      <h1>隐私挪车管理与高清码牌生成台</h1>
+      <div class="brand-sub">隐号挪车 · MASKMOVE · 不留明文号，安全扫码挪车</div>
+      <h1>隐号挪车管理与高清码牌生成台</h1>
     </div>
     <div style="display:flex;gap:8px">
       <a class="btn" href="${escapeHtml(scanUrl)}" target="_blank" rel="noopener">预览扫码页 ↗</a>
@@ -322,7 +322,7 @@ th{color:var(--sub);font-weight:600}
 
   <div class="nav-tabs">
     <button type="button" class="tab-btn active" data-tab="overview">⚙️ 车辆与推送配置</button>
-    <button type="button" class="tab-btn" data-tab="plate">🪪 理想 i8 挪车牌生成器（300 DPI / A4）</button>
+    <button type="button" class="tab-btn" data-tab="plate">🪪 隐号挪车牌生成器（300 DPI / A4）</button>
     <button type="button" class="tab-btn" data-tab="records">📋 挪车记录与黑名单 (${recentRequests.length})</button>
   </div>
 
@@ -334,7 +334,7 @@ th{color:var(--sub);font-weight:600}
           <span>🔐 私密码牌链接 & 强提醒通道</span>
         </h2>
         <div class="field">
-          <label>当前生效扫码 URL（根路径 / 已隐藏返回 404，仅此随机密钥路径可访问）</label>
+          <label>当前生效私密扫码 URL（公开首页与演示页与生产隔离，仅此随机密钥路径可打开真实挪车页）</label>
           <div class="url-box" id="activeUrlText">${escapeHtml(scanUrl)}</div>
           <div class="btn-row">
             <button type="button" class="btn" id="copyUrlBtn">📋 复制链接</button>
@@ -476,12 +476,12 @@ th{color:var(--sub);font-weight:600}
   <div id="tab-plate" class="tab-pane" style="display:none">
     <section class="card">
       <h2>
-        <span>🪪 理想 i8 专属挪车牌生成器（离线纯矢量二维码 · 零外链）</span>
+        <span>🪪 隐号挪车 · MaskMove 码牌生成器（离线纯矢量二维码 · 零外链）</span>
       </h2>
       <div class="style-cards" id="styleSelector">
         <button type="button" class="style-opt active" data-style="obsidian">
           <strong>1. 星环暗夜黑</strong>
-          <span>理想星环灯金色光带 · 沉稳质感</span>
+          <span>流光星环金色光带 · 沉稳质感</span>
         </button>
         <button type="button" class="style-opt" data-style="glacier">
           <strong>2. 极简冰川白</strong>
@@ -639,7 +639,7 @@ th{color:var(--sub);font-weight:600}
   function buildCardInnerHtml(style, extraClass) {
     var s = STATE.settings;
     var badge = (s.showPlate && s.maskedPlate) ? ('<div class="p-badge">' + esc(s.maskedPlate) + '</div>') : '';
-    var brandLabel = style === 'family' ? 'LI AUTO i8 · 温馨临时停靠' : 'LI AUTO i8 · 隐私直连挪车';
+    var brandLabel = style === 'family' ? '隐号挪车 · MASKMOVE · 温馨停靠' : '隐号挪车 · MASKMOVE';
     return '<div class="' + (extraClass || 'plate-card') + ' ' + style + '">' +
       '<div class="ring-bar"></div>' +
       '<div class="p-left">' +
@@ -650,7 +650,7 @@ th{color:var(--sub);font-weight:600}
         '</div>' +
         '<div>' +
           '<div class="p-slogan">' + esc(s.slogan) + '</div>' +
-          '<div class="p-privacy">微信 / 相机扫码免关注直达 · 零广告 · 实时回执</div>' +
+          '<div class="p-privacy">不留明文号 · 扫码免关注直达 · 零广告 · 实时回执</div>' +
         '</div>' +
       '</div>' +
       '<div class="p-right">' +
@@ -677,7 +677,7 @@ th{color:var(--sub);font-weight:600}
 
     var printSheet = document.getElementById('printOnlySheet');
     printSheet.innerHTML =
-      '<div class="print-head">理想 i8 隐私挪车牌 · A4 1:1 原尺寸打印页（90mm × 55mm）</div>' +
+      '<div class="print-head">隐号挪车 · MaskMove · A4 1:1 原尺寸打印页（90mm × 55mm）</div>' +
       '<div class="print-sub">打印提示：请在系统打印对话框中勾选“实际大小 / 100% 缩放”并开启“打印背景图形”，沿虚线框裁切。</div>' +
       '<div class="print-crop"><div class="print-tag">✂️ 主卡 · 前挡风玻璃（90×55mm）</div>' + buildCardInnerHtml(currentStyle, 'plate-card print-card') + '</div><br>' +
       '<div class="print-crop"><div class="print-tag">✂️ 备用卡 · 副驾 / 备用（90×55mm）</div>' + buildCardInnerHtml(currentStyle, 'plate-card print-card') + '</div>';
@@ -780,7 +780,7 @@ th{color:var(--sub);font-weight:600}
     // Brand tag
     ctx.fillStyle = style === 'obsidian' ? '#fcd34d' : subFg;
     ctx.font = '700 26px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillText(style === 'family' ? 'LI AUTO i8 · 温馨临时停靠' : 'LI AUTO i8 · 隐私直连挪车', 54, 82);
+    ctx.fillText(style === 'family' ? '隐号挪车 · MASKMOVE · 温馨停靠' : '隐号挪车 · MASKMOVE', 54, 82);
 
     // Main title
     ctx.fillStyle = fg;
@@ -807,7 +807,7 @@ th{color:var(--sub);font-weight:600}
     ctx.fillStyle = subFg;
     ctx.globalAlpha = 0.78;
     ctx.font = '500 24px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillText('微信 / 相机扫码免关注直达 · 零广告 · 实时回执', 54, 594);
+    ctx.fillText('不留明文号 · 扫码免关注直达 · 零广告 · 实时回执', 54, 594);
     ctx.globalAlpha = 1;
 
     // Right QR white mount
@@ -863,7 +863,7 @@ th{color:var(--sub);font-weight:600}
     var ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
     drawCardOnCanvas(ctx, 0, 0, 1063, 650, currentStyle);
-    triggerCanvasDownload(canvas, '理想i8隐私挪车牌_' + currentStyle + '_300DPI_90x55mm.png');
+    triggerCanvasDownload(canvas, '隐号挪车_MaskMove_' + currentStyle + '_300DPI_90x55mm.png');
   });
 
   document.getElementById('downloadA4PngBtn').addEventListener('click', function() {
@@ -878,7 +878,7 @@ th{color:var(--sub);font-weight:600}
 
     ctx.fillStyle = '#0f172a';
     ctx.font = '700 44px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillText('理想 i8 隐私挪车牌 · A4 1:1 裁切打印图纸 (300 DPI · 90×55mm 双卡)', 180, 210);
+    ctx.fillText('隐号挪车 · MaskMove · A4 1:1 裁切打印图纸 (300 DPI · 90×55mm 双卡)', 180, 210);
     ctx.fillStyle = '#64748b';
     ctx.font = '400 30px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
     ctx.fillText('打印说明：请按 A4 100% 原比例无缩放打印，沿虚线框剪裁后过塑或放入前挡卡槽。', 180, 268);
@@ -901,7 +901,7 @@ th{color:var(--sub);font-weight:600}
       drawCardOnCanvas(ctx, p.x, p.y, 1063, 650, currentStyle);
     }
 
-    triggerCanvasDownload(canvas, '理想i8隐私挪车牌_A4双卡裁切版_' + currentStyle + '_300DPI.png');
+    triggerCanvasDownload(canvas, '隐号挪车_MaskMove_A4双卡裁切版_' + currentStyle + '_300DPI.png');
   });
 
   document.getElementById('printA4Btn').addEventListener('click', function() {

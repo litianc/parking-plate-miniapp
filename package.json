@@ -2,7 +2,7 @@
   "name": "parking-plate-miniapp",
   "version": "0.1.0",
   "private": true,
-  "description": "理想 i8 北京私家车隐私挪车牌（Cloudflare Workers + KV）",
+  "description": "隐号挪车 · MaskMove — 不留明文号，安全扫码挪车｜基于 Cloudflare Workers + KV 的隐私挪车牌与分级叫醒系统",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

@@ -212,13 +212,13 @@ export default {
 
       // 1. Root landing showcase & isolated latest-code Mock Demo workbench (zero KV / secret exposure)
       if (method === 'GET' && pathname === '/') {
-        return htmlResponse(request.url, renderLandingPage('landing'), 200, {
+        return htmlResponse(request.url, renderLandingPage('landing', resolveBaseUrl(request, env)), 200, {
           'content-security-policy': STRICT_DEMO_HOST_CSP,
         });
       }
 
       if (method === 'GET' && pathname === '/demo') {
-        return htmlResponse(request.url, renderLandingPage('demo'), 200, {
+        return htmlResponse(request.url, renderLandingPage('demo', resolveBaseUrl(request, env)), 200, {
           'content-security-policy': STRICT_DEMO_HOST_CSP,
         });
       }

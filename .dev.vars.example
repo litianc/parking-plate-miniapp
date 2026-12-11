@@ -5,11 +5,11 @@
 # 管理后台登录口令（必须修改为强密码）
 ADMIN_PASSWORD=change_me_to_a_strong_password
 
-# 公开访问基准 URL（本地调试可用 http://127.0.0.1:8787，线上为 https://car.litianc.cn）
+# 公开访问基准 URL（本地调试可用 http://127.0.0.1:8787，线上替换为你的自定义域名如 https://move.example.com）
 PUBLIC_BASE_URL=http://127.0.0.1:8787
 
 # 初始码牌路径密钥（仅首次 KV 未初始化时生效，之后可在 /admin 一键轮换）
-DEFAULT_PLATE_TOKEN=i8-demo-token-replace-me
+DEFAULT_PLATE_TOKEN=maskmove-demo-token-replace-me
 
 # Android 优先多通道强提醒（按需填写，留空则自动跳过对应通道）
 # 1. 飞书自定义机器人 Webhook（推荐主通道）
@@ -29,5 +29,5 @@ BARK_URL=
 GENERIC_WEBHOOK_URL=
 
 # 5. 可选：电话叫醒后超时无反馈的应急兜底联系电话（仅存 Cloudflare Secret，绝不入 KV 或前端源码）
-# 仅在扫码方已发起二次加急叫醒且满设定等待时长（默认 300 秒 / 5 分钟）车主仍未接单时，按开关解锁给本次扫码方
+# 仅在扫码方已发起二次加急叫醒且满设定等待时长（默认 60 秒）车主仍未接单时，按开关解锁给本次扫码方
 FALLBACK_OWNER_CONTACT=

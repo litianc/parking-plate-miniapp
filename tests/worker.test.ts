@@ -13,7 +13,7 @@ import { MAX_DAILY_PAID_ESCALATIONS } from '../src/store';
 import type { MoveRequestRecord } from '../src/types';
 import { createExecutionContext, createTestEnv } from './helpers';
 
-describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
+describe('隐号挪车 · MaskMove 隐私挪车牌核心功能', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
@@ -37,6 +37,9 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(rootRes.headers.get('content-security-policy')).toContain("frame-src 'self'");
     expect(rootRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     const rootHtml = await rootRes.text();
+    expect(rootHtml).toContain('隐号挪车');
+    expect(rootHtml).toContain('MaskMove');
+    expect(rootHtml).toContain('不留明文号');
     expect(rootHtml).toContain('/demo');
     expect(rootHtml).toContain('https://github.com/litianc/parking-plate-miniapp');
     expect(rootHtml).not.toMatch(/(?:https?:)?\/\/litianc\.cn\b/i);
@@ -44,10 +47,16 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(rootHtml).not.toContain('骁哥主页');
     expect(rootHtml).not.toContain('骁哥个人博客');
     expect(rootHtml).not.toContain('个人主页');
+    expect(rootHtml).not.toContain('理想 i8');
+    expect(rootHtml).not.toContain('理想i8');
+    expect(rootHtml).not.toMatch(/li\s*auto/i);
+    expect(rootHtml).not.toMatch(/\bi8\b/i);
     expect(rootHtml).toContain('/demo/requester');
-    expect(rootHtml).toContain('京A·D***8');
+    expect(rootHtml).toContain('新能源 SUV · Demo 模拟车辆');
+    expect(rootHtml).toContain('沪A·D***8');
     // Root showcase MUST NEVER leak production secrets, real tokens, real plate, or raw 11-digit phones
     expect(rootHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
+    expect(rootHtml).not.toContain('示例·8***8');
     expect(rootHtml).not.toContain('京A·Q***8');
     expect(rootHtml).not.toContain(env.ADMIN_PASSWORD!);
     expect(rootHtml).not.toContain(env.PUSHPLUS_TOKEN!);
@@ -57,24 +66,38 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     const demoRes = await worker.fetch(new Request('https://car.litianc.cn/demo'), env, ctx);
     expect(demoRes.status).toBe(200);
     const demoHtml = await demoRes.text();
+    expect(demoHtml).toContain('隐号挪车');
+    expect(demoHtml).toContain('MaskMove');
     expect(demoHtml).toContain('/demo/requester');
     expect(demoHtml).not.toMatch(/(?:https?:)?\/\/litianc\.cn\b/i);
     expect(demoHtml).not.toContain('litianc.cn');
     expect(demoHtml).not.toContain('骁哥主页');
     expect(demoHtml).not.toContain('骁哥个人博客');
     expect(demoHtml).not.toContain('个人主页');
+    expect(demoHtml).not.toContain('理想 i8');
+    expect(demoHtml).not.toContain('理想i8');
+    expect(demoHtml).not.toMatch(/li\s*auto/i);
+    expect(demoHtml).not.toMatch(/\bi8\b/i);
 
     const demoReqRes = await worker.fetch(new Request('https://car.litianc.cn/demo/requester'), env, ctx);
     expect(demoReqRes.status).toBe(200);
     expect(demoReqRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
     expect(demoReqRes.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
     const demoReqHtml = await demoReqRes.text();
-    expect(demoReqHtml).toContain('理想 i8 · 演示车辆');
+    expect(demoReqHtml).toContain('隐号挪车');
+    expect(demoReqHtml).toContain('MaskMove');
+    expect(demoReqHtml).toContain('新能源 SUV · Demo 模拟车辆');
+    expect(demoReqHtml).toContain('沪A·D***8');
     expect(demoReqHtml).toContain('demo_preview_only');
     expect(demoReqHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
+    expect(demoReqHtml).not.toContain('示例·8***8');
     expect(demoReqHtml).not.toContain('京A·Q***8');
     expect(demoReqHtml).not.toContain('litianc.cn');
     expect(demoReqHtml).not.toContain('个人主页');
+    expect(demoReqHtml).not.toContain('理想 i8');
+    expect(demoReqHtml).not.toContain('理想i8');
+    expect(demoReqHtml).not.toMatch(/li\s*auto/i);
+    expect(demoReqHtml).not.toMatch(/\bi8\b/i);
 
     const demoOwnerRes = await worker.fetch(
       new Request('https://car.litianc.cn/demo/owner?scenario=blocked&hasLoc=1'),
@@ -84,24 +107,37 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(demoOwnerRes.status).toBe(200);
     expect(demoOwnerRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
     const demoOwnerHtml = await demoOwnerRes.text();
+    expect(demoOwnerHtml).toContain('隐号挪车');
+    expect(demoOwnerHtml).toContain('MaskMove');
+    expect(demoOwnerHtml).toContain('新能源 SUV · Demo 模拟车辆');
     expect(demoOwnerHtml).toContain('shareContactChk');
     expect(demoOwnerHtml).toContain('138****8888');
     expect(demoOwnerHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
     expect(demoOwnerHtml).not.toContain('litianc.cn');
     expect(demoOwnerHtml).not.toContain('个人主页');
+    expect(demoOwnerHtml).not.toContain('理想 i8');
+    expect(demoOwnerHtml).not.toContain('理想i8');
+    expect(demoOwnerHtml).not.toMatch(/li\s*auto/i);
+    expect(demoOwnerHtml).not.toMatch(/\bi8\b/i);
 
     const unknownRes = await worker.fetch(new Request('https://car.litianc.cn/unknown-probe-path'), env, ctx);
     expect(unknownRes.status).toBe(404);
     const unknownHtml = await unknownRes.text();
     expect(unknownHtml).toContain('404');
+    expect(unknownHtml).not.toContain('隐号挪车');
+    expect(unknownHtml).not.toContain('MaskMove');
     expect(unknownHtml).not.toContain('理想');
+    expect(unknownHtml).not.toContain('沪A');
     expect(unknownHtml).not.toContain('京A');
     expect(unknownHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
 
     const badRes = await worker.fetch(new Request('https://car.litianc.cn/c/bad-guessed-token'), env, ctx);
     expect(badRes.status).toBe(404);
     const badHtml = await badRes.text();
+    expect(badHtml).not.toContain('隐号挪车');
+    expect(badHtml).not.toContain('MaskMove');
     expect(badHtml).not.toContain('理想 i8');
+    expect(badHtml).not.toContain('沪A');
     expect(badHtml).not.toContain('京A');
   });
 
@@ -123,8 +159,11 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
 
     // Zero external scripts/stylesheets/fonts
     expect(html).not.toMatch(/https?:\/\//i);
-    expect(html).toContain('理想 i8 · 临时停靠');
-    expect(html).toContain('京A·Q***8');
+    expect(html).toContain('隐号挪车 · 临时停靠');
+    expect(html).toContain('隐号挪车 · MaskMove');
+    expect(html).toContain('示例·8***8');
+    expect(html).not.toContain('理想 i8');
+    expect(html).not.toMatch(/li\s*auto/i);
     expect(html).toContain('第 1 步');
     expect(html).toContain('NO_LOC_DELAY = 0');
     expect(html).toContain('URGE_AFTER_SEC = 30');
@@ -185,6 +224,43 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(statusText).not.toContain('confirmToken');
     expect(statusText).not.toContain(env.ADMIN_PASSWORD!);
     expect(statusText).not.toContain(env.PUSHPLUS_TOKEN!);
+
+    // Existing owner KV configuration remains 100% backwards-compatible on /c/:plateToken
+    const customEnv = createTestEnv({ FALLBACK_OWNER_CONTACT: '13900001234' });
+    await customEnv.env.MOVE_CAR_KV.put(
+      'settings:v1',
+      JSON.stringify({
+        carTitle: '车主自定义爱车',
+        maskedPlate: '粤B·9***1',
+        showPlate: true,
+        slogan: '自定义临时停靠语，扫码立刻下楼',
+        ownerMode: 'active',
+        cooldownSeconds: 60,
+        noLocDelaySeconds: 0,
+        dailyLimit: 12,
+        pushplusChannels: ['wechat'],
+        urgeAfterSeconds: 30,
+        escalationMode: 'voice',
+        fallbackPhoneEnabled: true,
+        fallbackAfterUrgeSeconds: 60,
+        plateToken: 'legacy_custom_owner_tok',
+        updatedAt: Date.now(),
+      }),
+    );
+    const customScanRes = await worker.fetch(
+      new Request('https://car.litianc.cn/c/legacy_custom_owner_tok'),
+      customEnv.env,
+      ctx,
+    );
+    expect(customScanRes.status).toBe(200);
+    const customScanHtml = await customScanRes.text();
+    expect(new TextEncoder().encode(customScanHtml).byteLength).toBeLessThan(25 * 1024);
+    expect(customScanHtml).not.toMatch(/https?:\/\//i);
+    expect(customScanHtml).toContain('车主自定义爱车');
+    expect(customScanHtml).toContain('粤B·9***1');
+    expect(customScanHtml).toContain('自定义临时停靠语，扫码立刻下楼');
+    expect(customScanHtml).not.toContain('13900001234');
+    expect(customScanHtml).not.toMatch(/\b1[3-9]\d{9}\b/);
   });
 
   it('3. WGS-84 -> GCJ-02 Mars coordinate conversion is accurate on Beijing coordinates', () => {
@@ -748,6 +824,10 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     expect(unauthAdmin.status).toBe(200);
     const loginHtml = await unauthAdmin.text();
     expect(loginHtml).toContain('loginForm');
+    expect(loginHtml).toContain('隐号挪车');
+    expect(loginHtml).toContain('MaskMove');
+    expect(loginHtml).not.toContain('理想 i8');
+    expect(loginHtml).not.toMatch(/li\s*auto/i);
     expect(loginHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
 
     const badLogin = await worker.fetch(
@@ -782,7 +862,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
         method: 'POST',
         headers: { 'content-type': 'application/json', cookie: cookieHeader },
         body: JSON.stringify({
-          carTitle: '理想 i8 · 望京临时停靠',
+          carTitle: '我的爱车 · 临时停靠',
           showPlate: false,
           ownerMode: 'quick_back',
         }),
@@ -799,6 +879,10 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     );
     expect(plateAdminRes.status).toBe(200);
     const adminHtml = await plateAdminRes.text();
+    expect(adminHtml).toContain('隐号挪车');
+    expect(adminHtml).toContain('MaskMove');
+    expect(adminHtml).not.toContain('理想 i8');
+    expect(adminHtml).not.toMatch(/li\s*auto/i);
     expect(adminHtml).toContain('星环暗夜黑');
     expect(adminHtml).toContain('极简冰川白');
     expect(adminHtml).toContain('暖心家庭风');
@@ -818,6 +902,7 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     const rotateJson = await rotateRes.json<{ ok: boolean; plateToken: string; scanUrl: string }>();
     expect(rotateJson.ok).toBe(true);
     expect(rotateJson.plateToken).not.toBe(oldToken);
+    expect(rotateJson.plateToken.startsWith('mm_')).toBe(true);
 
     const oldScanRes = await worker.fetch(new Request(`https://car.litianc.cn/c/${oldToken}`), env, ctx);
     expect(oldScanRes.status).toBe(404);
@@ -829,9 +914,9 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     );
     expect(newScanRes.status).toBe(200);
     const newScanHtml = await newScanRes.text();
-    expect(newScanHtml).toContain('理想 i8 · 望京临时停靠');
+    expect(newScanHtml).toContain('我的爱车 · 临时停靠');
     expect(newScanHtml).toContain('临时停靠，很快回');
-    expect(newScanHtml).not.toContain('京A·Q***8');
+    expect(newScanHtml).not.toContain('示例·8***8');
   });
 
   it('9. PushPlus multi-channel + 60s escalation (/api/urge) + daily paid circuit breaker', async () => {

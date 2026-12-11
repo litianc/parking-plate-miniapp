@@ -141,12 +141,12 @@ export async function getOrInitSettings(env: Env, now = Date.now()): Promise<Car
     return normalizeSettings(existing);
   }
 
-  const defaultToken = env.DEFAULT_PLATE_TOKEN?.trim() || `i8_${generateRandomToken(16)}`;
+  const defaultToken = env.DEFAULT_PLATE_TOKEN?.trim() || `mm_${generateRandomToken(16)}`;
   const initial: CarSettings = {
-    carTitle: '理想 i8 · 临时停靠',
-    maskedPlate: '京A·Q***8',
+    carTitle: '隐号挪车 · 临时停靠',
+    maskedPlate: '示例·8***8',
     showPlate: true,
-    slogan: '临时停靠给您添麻烦了，扫码免关注直连通知，收到马上下来挪车',
+    slogan: '不留明文号，扫码免关注直连通知，收到马上下来挪车',
     ownerMode: 'active',
     cooldownSeconds: 60,
     noLocDelaySeconds: 0,
@@ -175,9 +175,9 @@ export async function rotatePlateToken(
   current: CarSettings,
   now = Date.now(),
 ): Promise<CarSettings> {
-  let nextToken = `i8_${generateRandomToken(16)}`;
+  let nextToken = `mm_${generateRandomToken(16)}`;
   while (nextToken === current.plateToken) {
-    nextToken = `i8_${generateRandomToken(16)}`;
+    nextToken = `mm_${generateRandomToken(16)}`;
   }
   const updated: CarSettings = {
     ...current,

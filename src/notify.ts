@@ -275,7 +275,7 @@ export function buildPushPlusEscalationPayload(
   topic?: string,
 ): Record<string, string> {
   const { settings, request, confirmUrl } = ctx;
-  const plainCar = toPlainTtsText(settings.carTitle) || '理想i8';
+  const plainCar = toPlainTtsText(settings.carTitle) || '隐号挪车';
 
   if (channel === 'voice') {
     // PushPlus voice reads `title` aloud via TTS, so keep it concise (<= 32 chars) and emoji-free
@@ -332,7 +332,7 @@ export function buildBarkPayload(ctx: NotificationContext): Record<string, unkno
   return {
     title: `${prefix}${request.scenarioLabel} · ${settings.carTitle}`,
     body: bodyParts.join(' | '),
-    group: '理想i8挪车',
+    group: '隐号挪车',
     level: 'timeSensitive',
     url: confirmUrl,
   };

@@ -49,6 +49,7 @@ import {
   type ScenarioCode,
 } from './types';
 import { renderAdminDashboardPage, renderAdminLoginPage } from './views/admin';
+import { renderDemoOwnerPage, renderDemoRequesterPage, renderLandingPage } from './views/landing';
 import { renderOwnerConfirmPage } from './views/owner';
 import { renderMinimal404Html, renderRequesterPage } from './views/requester';
 
@@ -57,6 +58,12 @@ const STRICT_HTML_CSP =
 
 const STRICT_SCAN_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+const STRICT_DEMO_HOST_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+const STRICT_DEMO_FRAME_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
 
 const PERMISSIONS_DENY_ALL = 'geolocation=(), camera=(), microphone=(), payment=(), usb=()';
 const PERMISSIONS_SCAN_PAGE = 'geolocation=(self), camera=(), microphone=(), payment=(), usb=()';
@@ -203,9 +210,31 @@ export default {
         }
       }
 
-      // 1. Root `/` MUST return neutral 404 (zero vehicle info exposed)
-      if (pathname === '/') {
-        return htmlResponse(request.url, renderMinimal404Html(), 404);
+      // 1. Root landing showcase & isolated latest-code Mock Demo workbench (zero KV / secret exposure)
+      if (method === 'GET' && pathname === '/') {
+        return htmlResponse(request.url, renderLandingPage('landing'), 200, {
+          'content-security-policy': STRICT_DEMO_HOST_CSP,
+        });
+      }
+
+      if (method === 'GET' && pathname === '/demo') {
+        return htmlResponse(request.url, renderLandingPage('demo'), 200, {
+          'content-security-policy': STRICT_DEMO_HOST_CSP,
+        });
+      }
+
+      if (method === 'GET' && pathname === '/demo/requester') {
+        return htmlResponse(request.url, renderDemoRequesterPage(), 200, {
+          'content-security-policy': STRICT_DEMO_FRAME_CSP,
+          'x-frame-options': 'SAMEORIGIN',
+        });
+      }
+
+      if (method === 'GET' && pathname === '/demo/owner') {
+        return htmlResponse(request.url, renderDemoOwnerPage(url.searchParams), 200, {
+          'content-security-policy': STRICT_DEMO_FRAME_CSP,
+          'x-frame-options': 'SAMEORIGIN',
+        });
       }
 
       // 2. Secret scan page: GET /c/:plateToken

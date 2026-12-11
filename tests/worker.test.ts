@@ -28,17 +28,59 @@ describe('理想 i8 北京私家车隐私挪车牌 MVP 核心功能', () => {
     vi.useRealTimers();
   });
 
-  it('1. Root / and invalid /c/bad return neutral minimal 404 without exposing vehicle info', async () => {
+  it('1. Root /, /demo workbench are zero-secret showcases; unknown routes & /c/bad return neutral minimal 404', async () => {
     const { env } = createTestEnv();
     const ctx = createExecutionContext();
 
     const rootRes = await worker.fetch(new Request('https://car.litianc.cn/'), env, ctx);
-    expect(rootRes.status).toBe(404);
+    expect(rootRes.status).toBe(200);
+    expect(rootRes.headers.get('content-security-policy')).toContain("frame-src 'self'");
+    expect(rootRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     const rootHtml = await rootRes.text();
-    expect(rootHtml).toContain('404');
-    expect(rootHtml).not.toContain('理想');
-    expect(rootHtml).not.toContain('京A');
+    expect(rootHtml).toContain('litianc.cn');
+    expect(rootHtml).toContain('/demo/requester');
+    expect(rootHtml).toContain('京A·D***8');
+    // Root showcase MUST NEVER leak production secrets, real tokens, real plate, or raw 11-digit phones
     expect(rootHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
+    expect(rootHtml).not.toContain('京A·Q***8');
+    expect(rootHtml).not.toContain(env.ADMIN_PASSWORD!);
+    expect(rootHtml).not.toContain(env.PUSHPLUS_TOKEN!);
+    expect(rootHtml).not.toContain(env.FEISHU_WEBHOOK_SECRET!);
+    expect(rootHtml).not.toMatch(/\b1[3-9]\d{9}\b/);
+
+    const demoRes = await worker.fetch(new Request('https://car.litianc.cn/demo'), env, ctx);
+    expect(demoRes.status).toBe(200);
+    expect(await demoRes.text()).toContain('/demo/requester');
+
+    const demoReqRes = await worker.fetch(new Request('https://car.litianc.cn/demo/requester'), env, ctx);
+    expect(demoReqRes.status).toBe(200);
+    expect(demoReqRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+    expect(demoReqRes.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
+    const demoReqHtml = await demoReqRes.text();
+    expect(demoReqHtml).toContain('理想 i8 · 演示车辆');
+    expect(demoReqHtml).toContain('demo_preview_only');
+    expect(demoReqHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
+    expect(demoReqHtml).not.toContain('京A·Q***8');
+
+    const demoOwnerRes = await worker.fetch(
+      new Request('https://car.litianc.cn/demo/owner?scenario=blocked&hasLoc=1'),
+      env,
+      ctx,
+    );
+    expect(demoOwnerRes.status).toBe(200);
+    expect(demoOwnerRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+    const demoOwnerHtml = await demoOwnerRes.text();
+    expect(demoOwnerHtml).toContain('shareContactChk');
+    expect(demoOwnerHtml).toContain('138****8888');
+    expect(demoOwnerHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
+
+    const unknownRes = await worker.fetch(new Request('https://car.litianc.cn/unknown-probe-path'), env, ctx);
+    expect(unknownRes.status).toBe(404);
+    const unknownHtml = await unknownRes.text();
+    expect(unknownHtml).toContain('404');
+    expect(unknownHtml).not.toContain('理想');
+    expect(unknownHtml).not.toContain('京A');
+    expect(unknownHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
 
     const badRes = await worker.fetch(new Request('https://car.litianc.cn/c/bad-guessed-token'), env, ctx);
     expect(badRes.status).toBe(404);

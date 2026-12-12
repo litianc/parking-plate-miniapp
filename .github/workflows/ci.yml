@@ -1,0 +1,46 @@
+name: CI Guardrails
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run quality & security gates (format, lint, typecheck, test, dry-run)
+        run: npm run check
+
+      - name: Run local workerd HTTP smoke verification
+        run: npm run smoke:local
+
+      - name: Enforce tier:auto scope allowlist
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'tier:auto')
+        run: npm run check:scope -- --tier auto --base "origin/${{ github.base_ref }}"
+
+      - name: Report PR scope classification (tier:human-review)
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'tier:auto')
+        run: npm run check:scope -- --tier human-review --base "origin/${{ github.base_ref }}"

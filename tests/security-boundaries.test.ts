@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Script } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { dispatchNotifications, isAllowedWebhookUrl, redactSensitiveDetail } from '../src/notify';
@@ -554,6 +555,100 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       const content = readFileSync(file, 'utf8');
       expect(content).not.toMatch(/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9-]{10,}/);
       expect(content).not.toMatch(/\b1[3-9]\d{9}\b/);
+    }
+  });
+
+  it('8. 公开落地页与 Demo 沙盒零 KV 访问契约：/, /demo, /demo/requester, /demo/owner 对 MOVE_CAR_KV 保持零读写', async () => {
+    const { env, kv } = createTestEnv();
+    const ctx = createExecutionContext();
+
+    const publicRoutes = [
+      'https://car.litianc.cn/',
+      'https://car.litianc.cn/demo',
+      'https://car.litianc.cn/demo/requester',
+      'https://car.litianc.cn/demo/owner?scenario=blocked&hasLoc=1',
+    ];
+
+    for (const url of publicRoutes) {
+      kv.resetCounts();
+      const res = await worker.fetch(new Request(url), env, ctx);
+      expect(res.status).toBe(200);
+      expect(kv.readCount).toBe(0);
+      expect(kv.writeCount).toBe(0);
+    }
+  });
+
+  it('9. 全站内联 <script> 语法守卫：所有视图 HTML 中的内联 JS 均通过 Node vm.Script 编译校验', async () => {
+    const { env } = createTestEnv();
+    const ctx = createExecutionContext();
+
+    // Seed one move request so /r/:id?t=:token renders cleanly
+    const notifyRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          note: '全站脚本语法检查',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(notifyRes.status).toBe(200);
+    const { requestId } = await notifyRes.json<{ requestId: string }>();
+    const stored = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${requestId}`, 'json'))!;
+
+    // Obtain admin session cookie for authenticated /admin and /admin/plate
+    const loginRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: env.ADMIN_PASSWORD }),
+      }),
+      env,
+      ctx,
+    );
+    expect(loginRes.status).toBe(200);
+    const cookieHeader = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+
+    const pages: Array<{ label: string; url: string; headers?: Record<string, string> }> = [
+      { label: 'GET /', url: 'https://car.litianc.cn/' },
+      { label: 'GET /demo', url: 'https://car.litianc.cn/demo' },
+      { label: 'GET /demo/requester', url: 'https://car.litianc.cn/demo/requester' },
+      { label: 'GET /demo/owner', url: 'https://car.litianc.cn/demo/owner?scenario=blocked&hasLoc=1' },
+      { label: 'GET /c/:plateToken', url: `https://car.litianc.cn/c/${env.DEFAULT_PLATE_TOKEN}` },
+      { label: 'GET /r/:id', url: `https://car.litianc.cn/r/${requestId}?t=${stored.confirmToken}` },
+      { label: 'GET /admin (login)', url: 'https://car.litianc.cn/admin' },
+      {
+        label: 'GET /admin (authed)',
+        url: 'https://car.litianc.cn/admin',
+        headers: { cookie: cookieHeader },
+      },
+      {
+        label: 'GET /admin/plate (authed)',
+        url: 'https://car.litianc.cn/admin/plate',
+        headers: { cookie: cookieHeader },
+      },
+    ];
+
+    for (const page of pages) {
+      const res = await worker.fetch(new Request(page.url, { headers: page.headers }), env, ctx);
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      const matches = Array.from(html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi));
+      expect(matches.length, `${page.label} should contain inline <script>`).toBeGreaterThan(0);
+
+      matches.forEach((match, idx) => {
+        const attrs = match[1] ?? '';
+        const scriptBody = match[2] ?? '';
+        expect(attrs, `${page.label} script #${idx} must not have external src`).not.toMatch(/\bsrc\s*=/i);
+        expect(
+          () => new Script(scriptBody, { filename: `${page.label}#script-${idx}.js` }),
+          `${page.label} inline script #${idx} syntax error`,
+        ).not.toThrow();
+      });
     }
   });
 });

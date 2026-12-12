@@ -2,8 +2,16 @@ import type { Env } from '../src/types';
 
 export class MemoryKV {
   private store = new Map<string, { value: string; expiresAt?: number; ttlSeconds?: number }>();
+  readCount = 0;
+  writeCount = 0;
+
+  resetCounts(): void {
+    this.readCount = 0;
+    this.writeCount = 0;
+  }
 
   async get(key: string, type?: 'text' | 'json'): Promise<unknown> {
+    this.readCount += 1;
     const item = this.store.get(key);
     if (!item) return null;
     if (item.expiresAt && item.expiresAt <= Date.now()) {
@@ -17,6 +25,7 @@ export class MemoryKV {
   }
 
   async put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> {
+    this.writeCount += 1;
     const expiresAt = options?.expirationTtl ? Date.now() + options.expirationTtl * 1000 : undefined;
     this.store.set(key, {
       value: String(value),
@@ -26,12 +35,14 @@ export class MemoryKV {
   }
 
   async delete(key: string): Promise<void> {
+    this.writeCount += 1;
     this.store.delete(key);
   }
 
   async list(options?: {
     prefix?: string;
   }): Promise<{ keys: Array<{ name: string }>; list_complete: boolean; cacheStatus: null }> {
+    this.readCount += 1;
     const prefix = options?.prefix ?? '';
     const now = Date.now();
     const keys: Array<{ name: string }> = [];

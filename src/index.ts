@@ -1,6 +1,7 @@
 import {
   applyEvolutionSync,
   checkFeedbackRateLimit,
+  createDisabledEvolutionBoardPayload,
   getPendingFeedbackIds,
   getPublicEvolutionBoardPayload,
   listPendingEvolutionData,
@@ -60,7 +61,7 @@ import {
   type ScenarioCode,
 } from './types';
 import { renderAdminDashboardPage, renderAdminLoginPage } from './views/admin';
-import { renderEvolutionPage } from './views/evolution';
+import { type EvolutionBootstrapPayload, renderEvolutionPage } from './views/evolution';
 import { renderDemoOwnerPage, renderDemoRequesterPage, renderLandingPage } from './views/landing';
 import { renderOwnerConfirmPage } from './views/owner';
 import { renderMinimal404Html, renderRequesterPage } from './views/requester';
@@ -79,6 +80,8 @@ const STRICT_DEMO_FRAME_CSP =
 
 const PERMISSIONS_DENY_ALL = 'geolocation=(), camera=(), microphone=(), payment=(), usb=()';
 const PERMISSIONS_SCAN_PAGE = 'geolocation=(self), camera=(), microphone=(), payment=(), usb=()';
+const STRICT_NO_STORE_CACHE_CONTROL = 'no-store, no-cache, must-revalidate';
+const PUBLIC_STATIC_CACHE_CONTROL = 'public, max-age=300, stale-while-revalidate=3600';
 
 function buildSecurityHeaders(
   requestUrl: string,
@@ -92,7 +95,7 @@ function buildSecurityHeaders(
     'cross-origin-opener-policy': 'same-origin',
     'cross-origin-resource-policy': 'same-origin',
     'permissions-policy': PERMISSIONS_DENY_ALL,
-    'cache-control': 'no-store, no-cache, must-revalidate',
+    'cache-control': STRICT_NO_STORE_CACHE_CONTROL,
     ...(isHttps ? { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } : {}),
     ...extraHeaders,
   };
@@ -252,12 +255,14 @@ export default {
       if (method === 'GET' && pathname === '/') {
         return htmlResponse(request.url, renderLandingPage('landing', resolveBaseUrl(request, env)), 200, {
           'content-security-policy': STRICT_DEMO_HOST_CSP,
+          'cache-control': PUBLIC_STATIC_CACHE_CONTROL,
         });
       }
 
       if (method === 'GET' && pathname === '/demo') {
         return htmlResponse(request.url, renderLandingPage('demo', resolveBaseUrl(request, env)), 200, {
           'content-security-policy': STRICT_DEMO_HOST_CSP,
+          'cache-control': PUBLIC_STATIC_CACHE_CONTROL,
         });
       }
 
@@ -265,6 +270,7 @@ export default {
         return htmlResponse(request.url, renderDemoRequesterPage(), 200, {
           'content-security-policy': STRICT_DEMO_FRAME_CSP,
           'x-frame-options': 'SAMEORIGIN',
+          'cache-control': PUBLIC_STATIC_CACHE_CONTROL,
         });
       }
 
@@ -272,23 +278,27 @@ export default {
         return htmlResponse(request.url, renderDemoOwnerPage(url.searchParams), 200, {
           'content-security-policy': STRICT_DEMO_FRAME_CSP,
           'x-frame-options': 'SAMEORIGIN',
+          'cache-control': PUBLIC_STATIC_CACHE_CONTROL,
         });
       }
 
       // 1a. Public Evolution Board & User Feedback (physically isolated from MOVE_CAR_KV)
       if (method === 'GET' && pathname === '/evolution') {
-        return htmlResponse(request.url, renderEvolutionPage());
+        const board = env.FEEDBACK_KV
+          ? await getPublicEvolutionBoardPayload(env.FEEDBACK_KV)
+          : createDisabledEvolutionBoardPayload();
+        const bootstrap: EvolutionBootstrapPayload = {
+          ok: true,
+          ...board,
+        };
+        return htmlResponse(request.url, renderEvolutionPage(bootstrap));
       }
 
       if (method === 'GET' && pathname === '/api/feedback/public') {
         if (!env.FEEDBACK_KV) {
           return jsonResponse(request.url, {
             ok: true,
-            enabled: false,
-            pendingCount: 0,
-            lastTriagedAt: null,
-            formTicket: null,
-            items: [],
+            ...createDisabledEvolutionBoardPayload(),
           });
         }
         const board = await getPublicEvolutionBoardPayload(env.FEEDBACK_KV);

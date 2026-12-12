@@ -340,6 +340,20 @@ export function toPublicEvolutionBoard(
   };
 }
 
+export function createDisabledEvolutionBoardPayload(): PublicEvolutionBoard {
+  return {
+    enabled: false,
+    pendingCount: 0,
+    lastTriagedAt: null,
+    formTicket: null,
+    items: [],
+  };
+}
+
+/**
+ * Concurrently fetches `fb:pending_ids:v1`, `fb:public_board:v1`, and `fb:signing_secret:v1`
+ * (via `issueFeedbackFormTicket`) in parallel before projection through `toPublicEvolutionBoard`.
+ */
 export async function getPublicEvolutionBoardPayload(
   feedbackKv: KVNamespace,
   now = Date.now(),

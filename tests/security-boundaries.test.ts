@@ -562,29 +562,58 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
     const { env, kv } = createTestEnv();
     const ctx = createExecutionContext();
 
-    const publicRoutes = [
+    const staticPublicRoutes = [
       'https://car.litianc.cn/',
       'https://car.litianc.cn/demo',
       'https://car.litianc.cn/demo/requester',
       'https://car.litianc.cn/demo/owner?scenario=blocked&hasLoc=1',
-      'https://car.litianc.cn/evolution',
-      'https://car.litianc.cn/api/feedback/public',
     ];
 
-    for (const url of publicRoutes) {
+    for (const url of staticPublicRoutes) {
       kv.resetCounts();
       const res = await worker.fetch(new Request(url), env, ctx);
       expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('public, max-age=300, stale-while-revalidate=3600');
       expect(kv.readCount).toBe(0);
       expect(kv.writeCount).toBe(0);
     }
 
-    // /evolution must uphold MaskMove brand purity and strict security headers
+    const dynamicPublicRoutes = [
+      'https://car.litianc.cn/evolution',
+      'https://car.litianc.cn/api/feedback/public',
+    ];
+
+    for (const url of dynamicPublicRoutes) {
+      kv.resetCounts();
+      const res = await worker.fetch(new Request(url), env, ctx);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('no-store, no-cache, must-revalidate');
+      expect(kv.readCount).toBe(0);
+      expect(kv.writeCount).toBe(0);
+    }
+
+    // /evolution must uphold MaskMove brand purity, valid SSR bootstrap JSON, and strict security headers
     const evoRes = await worker.fetch(new Request('https://car.litianc.cn/evolution'), env, ctx);
     expect(evoRes.status).toBe(200);
+    expect(evoRes.headers.get('cache-control')).toBe('no-store, no-cache, must-revalidate');
     expect(evoRes.headers.get('content-security-policy')).toContain("connect-src 'self'");
     expect(evoRes.headers.get('x-frame-options')).toBe('DENY');
     const evoHtml = await evoRes.text();
+    const bootstrapMatch =
+      /<script\s+type="application\/json"\s+id="evolution-bootstrap">([\s\S]*?)<\/script>/i.exec(evoHtml);
+    expect(bootstrapMatch?.[1]).toBeTruthy();
+    const bootstrapJson = JSON.parse(bootstrapMatch![1]!) as {
+      ok: boolean;
+      enabled: boolean;
+      pendingCount: number;
+      formTicket: string | null;
+      items: unknown[];
+    };
+    expect(bootstrapJson.ok).toBe(true);
+    expect(bootstrapJson.enabled).toBe(true);
+    expect(bootstrapJson.pendingCount).toBe(0);
+    expect(typeof bootstrapJson.formTicket).toBe('string');
+    expect(Array.isArray(bootstrapJson.items)).toBe(true);
     expect(evoHtml).toContain('隐号挪车');
     expect(evoHtml).toContain('MaskMove');
     expect(evoHtml).not.toMatch(/(?:https?:)?\/\/litianc\.cn\b/i);
@@ -599,7 +628,7 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
     expect(evoHtml).not.toMatch(/\b1[3-9]\d{9}\b/);
   });
 
-  it('9. 全站内联 <script> 语法守卫：所有视图 HTML 中的内联 JS 均通过 Node vm.Script 编译校验', async () => {
+  it('9. 全站内联 <script> 语法守卫：所有视图 HTML 中的内联 JS 通过 Node vm.Script 编译校验且 JSON 数据块通过 JSON.parse 校验', async () => {
     const { env } = createTestEnv();
     const ctx = createExecutionContext();
 
@@ -662,15 +691,89 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       const matches = Array.from(html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi));
       expect(matches.length, `${page.label} should contain inline <script>`).toBeGreaterThan(0);
 
+      let executableScriptCount = 0;
       matches.forEach((match, idx) => {
         const attrs = match[1] ?? '';
         const scriptBody = match[2] ?? '';
         expect(attrs, `${page.label} script #${idx} must not have external src`).not.toMatch(/\bsrc\s*=/i);
+
+        if (/\btype\s*=\s*["']?application\/json["']?/i.test(attrs)) {
+          expect(
+            () => JSON.parse(scriptBody) as unknown,
+            `${page.label} JSON script #${idx} parse error`,
+          ).not.toThrow();
+          return;
+        }
+
+        executableScriptCount += 1;
         expect(
           () => new Script(scriptBody, { filename: `${page.label}#script-${idx}.js` }),
           `${page.label} inline script #${idx} syntax error`,
         ).not.toThrow();
       });
+      expect(executableScriptCount, `${page.label} should contain executable <script>`).toBeGreaterThan(0);
+    }
+  });
+
+  it('10. 缓存策略隔离矩阵：仅纯静态公开页启用短缓存，敏感/票据/动态页及 API 严格保持 no-store', async () => {
+    const { env } = createTestEnv();
+    const ctx = createExecutionContext();
+
+    const notifyRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          plateToken: env.DEFAULT_PLATE_TOKEN,
+          scenario: 'blocked',
+          note: '缓存隔离测试',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(notifyRes.status).toBe(200);
+    const { requestId } = await notifyRes.json<{ requestId: string }>();
+    const stored = (await env.MOVE_CAR_KV.get<MoveRequestRecord>(`req:${requestId}`, 'json'))!;
+
+    const loginRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/admin/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://car.litianc.cn' },
+        body: JSON.stringify({ password: env.ADMIN_PASSWORD }),
+      }),
+      env,
+      ctx,
+    );
+    expect(loginRes.status).toBe(200);
+    const cookieHeader = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+
+    const staticCacheable = [
+      'https://car.litianc.cn/',
+      'https://car.litianc.cn/demo',
+      'https://car.litianc.cn/demo/requester',
+      'https://car.litianc.cn/demo/owner?scenario=blocked&hasLoc=1',
+    ];
+    for (const url of staticCacheable) {
+      const res = await worker.fetch(new Request(url), env, ctx);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('public, max-age=300, stale-while-revalidate=3600');
+    }
+
+    const strictNoStore: Array<{ url: string; headers?: Record<string, string> }> = [
+      { url: `https://car.litianc.cn/c/${env.DEFAULT_PLATE_TOKEN}` },
+      { url: `https://car.litianc.cn/r/${requestId}?t=${stored.confirmToken}` },
+      { url: 'https://car.litianc.cn/admin' },
+      { url: 'https://car.litianc.cn/admin', headers: { cookie: cookieHeader } },
+      { url: 'https://car.litianc.cn/admin/plate', headers: { cookie: cookieHeader } },
+      { url: 'https://car.litianc.cn/evolution' },
+      { url: 'https://car.litianc.cn/api/feedback/public' },
+      { url: `https://car.litianc.cn/api/status/${requestId}` },
+    ];
+    for (const entry of strictNoStore) {
+      const res = await worker.fetch(new Request(entry.url, { headers: entry.headers }), env, ctx);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('no-store, no-cache, must-revalidate');
     }
   });
 });

@@ -1,13 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  FB_PENDING_IDS_KEY,
+  FB_PUBLIC_BOARD_KEY,
+  FB_SIGNING_SECRET_KEY,
   FEEDBACK_DEVICE_DAILY_LIMIT,
   FEEDBACK_GLOBAL_DAILY_LIMIT,
   FEEDBACK_ITEM_TTL_SECONDS,
   FEEDBACK_RATE_LIMIT_TTL_SECONDS,
+  getPublicEvolutionBoardPayload,
   toPublicEvolutionBoard,
 } from '../src/feedback';
 import worker from '../src/index';
 import type { FeedbackSubmission, PublicEvolutionBoard, StoredEvolutionBoard } from '../src/types';
+import {
+  type EvolutionBootstrapPayload,
+  renderEvolutionPage,
+  serializeInlineJson,
+} from '../src/views/evolution';
 import { createExecutionContext, createTestEnv } from './helpers';
 
 async function getFormTicket(
@@ -795,5 +804,254 @@ describe('Step B 公开反馈后端、FEEDBACK_KV 物理隔离与进化看板同
 
     expect(kv.readCount).toBe(0);
     expect(kv.writeCount).toBe(0);
+  });
+
+  it('7. getPublicEvolutionBoardPayload 并发读取 fb:pending_ids:v1 / fb:public_board:v1 / fb:signing_secret:v1', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const requestedKeys: string[] = [];
+
+    const kvData: Record<string, unknown> = {
+      [FB_PENDING_IDS_KEY]: ['fb_parallel_1', 'fb_parallel_2'],
+      [FB_PUBLIC_BOARD_KEY]: {
+        lastTriagedAt: 1797000000000,
+        items: [
+          {
+            id: 'plan_parallel_1',
+            category: 'ux',
+            publicTitle: '并发读取验证项',
+            publicSummary: '验证三键同时发起 KV 读取以减少跨境往返延迟',
+            status: 'planned',
+            tier: 'auto',
+            mergedCount: 2,
+            createdAt: 1796990000000,
+            updatedAt: 1797000000000,
+          },
+        ],
+      },
+      [FB_SIGNING_SECRET_KEY]: 'parallel-test-signing-secret-2026',
+    };
+
+    const spyKv = {
+      async get(key: string): Promise<unknown> {
+        requestedKeys.push(key);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
+        await Promise.resolve();
+        inFlight -= 1;
+        return kvData[key] ?? null;
+      },
+    } as unknown as KVNamespace;
+
+    const payload = await getPublicEvolutionBoardPayload(spyKv, 1797001000000);
+    expect(maxInFlight).toBe(3);
+    expect(new Set(requestedKeys)).toEqual(
+      new Set([FB_PENDING_IDS_KEY, FB_PUBLIC_BOARD_KEY, FB_SIGNING_SECRET_KEY]),
+    );
+    expect(payload.enabled).toBe(true);
+    expect(payload.pendingCount).toBe(2);
+    expect(payload.lastTriagedAt).toBe(1797000000000);
+    expect(payload.items).toHaveLength(1);
+    expect(payload.items[0]?.id).toBe('plan_parallel_1');
+    expect(typeof payload.formTicket).toBe('string');
+    expect(payload.formTicket?.startsWith('1797001000000.')).toBe(true);
+  });
+
+  it('8. GET /evolution SSR 首屏注入：一次请求直出看板与 formTicket、严禁泄露未审核原文、支持未绑定降级', async () => {
+    const { env, kv, feedbackKv } = createTestEnv();
+    const ctx = createExecutionContext();
+
+    // Sync a public plan item first
+    const syncRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/evolution/sync', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${env.EVOLUTION_API_TOKEN}`,
+        },
+        body: JSON.stringify({
+          upsertPlans: [
+            {
+              id: 'plan_ssr_1',
+              category: 'ux',
+              publicTitle: 'SSR 零二次请求首屏直出',
+              publicSummary: '首屏直接内嵌白名单看板与安全票据，消除二次跨境请求延迟',
+              status: 'planned',
+              tier: 'auto',
+              mergedCount: 3,
+              issueNumber: 25,
+              issueUrl: 'https://github.com/litianc/parking-plate-miniapp/issues/25',
+            },
+          ],
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(syncRes.status).toBe(200);
+
+    // Seed one unreviewed pending feedback submission
+    const initialTicket = await getFormTicket(env, ctx);
+    vi.advanceTimersByTime(3_500);
+    const rawSecretTitle = '未审核原始标题-SSR不得泄露';
+    const rawSecretDetail = '这是一条未分拣原文，绝对不能出现在 SSR HTML 中。';
+    const submitPendingRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://car.litianc.cn',
+          'cf-connecting-ip': '203.0.113.55',
+          'user-agent': 'SsrTestUA/1.0',
+        },
+        body: JSON.stringify({
+          category: 'feature',
+          pageContext: 'landing',
+          title: rawSecretTitle,
+          detail: rawSecretDetail,
+          formTicket: initialTicket,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(submitPendingRes.status).toBe(200);
+    const { feedbackId } = await submitPendingRes.json<{ feedbackId: string }>();
+    const rawStored = JSON.parse(
+      feedbackKv.inspectRawEntry(`fb:item:${feedbackId}`)!.value,
+    ) as FeedbackSubmission;
+
+    // GET /evolution returns 200, no-store, 0 MOVE_CAR_KV ops, and hydrated #evolution-bootstrap
+    kv.resetCounts();
+    const evoRes = await worker.fetch(new Request('https://car.litianc.cn/evolution'), env, ctx);
+    expect(evoRes.status).toBe(200);
+    expect(evoRes.headers.get('cache-control')).toBe('no-store, no-cache, must-revalidate');
+    expect(kv.readCount).toBe(0);
+    expect(kv.writeCount).toBe(0);
+
+    const evoHtml = await evoRes.text();
+    const bootstrapMatch =
+      /<script\s+type="application\/json"\s+id="evolution-bootstrap">([\s\S]*?)<\/script>/i.exec(evoHtml);
+    expect(bootstrapMatch?.[1]).toBeTruthy();
+    const bootstrap = JSON.parse(bootstrapMatch![1]!) as EvolutionBootstrapPayload;
+    expect(bootstrap.ok).toBe(true);
+    expect(bootstrap.enabled).toBe(true);
+    expect(bootstrap.pendingCount).toBe(1);
+    expect(bootstrap.items.map((item) => item.id)).toEqual(['plan_ssr_1']);
+    expect(typeof bootstrap.formTicket).toBe('string');
+
+    // SSR HTML displays real counts & plan title immediately with no loading flash
+    expect(evoHtml).toContain('id="evoPendingCount">1<');
+    expect(evoHtml).toContain('id="evoPlannedCount">1<');
+    expect(evoHtml).toContain('SSR 零二次请求首屏直出');
+    expect(evoHtml).not.toContain('正在加载已审核的公开进化记录');
+    expect(evoHtml).not.toContain(rawSecretTitle);
+    expect(evoHtml).not.toContain(rawSecretDetail);
+    expect(evoHtml).not.toContain(rawStored.deviceHash);
+
+    // SSR formTicket works end-to-end for 1-RTT feedback submission without calling /api/feedback/public
+    vi.advanceTimersByTime(3_500);
+    const ssrSubmitRes = await worker.fetch(
+      new Request('https://car.litianc.cn/api/feedback', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://car.litianc.cn',
+          'cf-connecting-ip': '203.0.113.56',
+          'user-agent': 'SsrTestUA/2.0',
+        },
+        body: JSON.stringify({
+          category: 'ux',
+          pageContext: 'landing',
+          title: '使用 SSR 票据直接提交',
+          detail: '无需第二次请求 /api/feedback/public 即可提交反馈。',
+          formTicket: bootstrap.formTicket,
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(ssrSubmitRes.status).toBe(200);
+
+    // Unbound FEEDBACK_KV degrades gracefully on GET /evolution
+    const { env: unboundEnv, kv: unboundKv } = createTestEnv({ FEEDBACK_KV: undefined });
+    unboundKv.resetCounts();
+    const disabledRes = await worker.fetch(new Request('https://car.litianc.cn/evolution'), unboundEnv, ctx);
+    expect(disabledRes.status).toBe(200);
+    expect(disabledRes.headers.get('cache-control')).toBe('no-store, no-cache, must-revalidate');
+    expect(unboundKv.readCount).toBe(0);
+    expect(unboundKv.writeCount).toBe(0);
+
+    const disabledHtml = await disabledRes.text();
+    const disabledMatch =
+      /<script\s+type="application\/json"\s+id="evolution-bootstrap">([\s\S]*?)<\/script>/i.exec(
+        disabledHtml,
+      );
+    expect(disabledMatch?.[1]).toBeTruthy();
+    expect(JSON.parse(disabledMatch![1]!)).toEqual({
+      ok: true,
+      enabled: false,
+      pendingCount: 0,
+      lastTriagedAt: null,
+      formTicket: null,
+      items: [],
+    });
+    expect(disabledHtml).toContain('class="evo-notice show" id="evoDisabledNotice"');
+    expect(disabledHtml).toMatch(/id="evoSubmitBtn"\s+disabled\b/);
+  });
+
+  it('9. serializeInlineJson 与 renderEvolutionPage XSS 防护及 DTO 强制投影', () => {
+    const adversarialText = '</script><img src=x onerror=alert(1)> & \u2028 \u2029';
+    const serialized = serializeInlineJson({ text: adversarialText });
+    expect(serialized).not.toContain('<');
+    expect(serialized).not.toContain('>');
+    expect(serialized).not.toContain('&');
+    expect(serialized).not.toContain('\u2028');
+    expect(serialized).not.toContain('\u2029');
+    expect(serialized).toContain('\\u003c/script\\u003e');
+    expect(serialized).toContain('\\u0026');
+    expect(serialized).toContain('\\u2028');
+    expect(serialized).toContain('\\u2029');
+    expect(JSON.parse(serialized)).toEqual({ text: adversarialText });
+
+    const rendered = renderEvolutionPage({
+      ok: true,
+      enabled: true,
+      pendingCount: 2,
+      lastTriagedAt: 1797000000000,
+      formTicket: '1797000000000.nonce123.sig_abcdef_1234567890',
+      items: [
+        {
+          id: 'plan_xss_1',
+          category: 'bug',
+          publicTitle: '</script><script>alert(1)</script>',
+          publicSummary: '测试 <img src=x onerror=alert(2)> & 转义',
+          status: 'planned',
+          tier: 'auto',
+          mergedCount: 1,
+          createdAt: 1796990000000,
+          updatedAt: 1797000000000,
+          // @ts-expect-error verify runtime DTO projection strips internal fields
+          deviceHash: 'secret-device-hash',
+          triageReason: 'internal-only-note',
+        },
+      ],
+    });
+
+    expect(rendered).not.toContain('</script><script>alert(1)</script>');
+    expect(rendered).toContain('&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(rendered).toContain('\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e');
+    expect(rendered).not.toContain('secret-device-hash');
+    expect(rendered).not.toContain('internal-only-note');
+
+    const match = /<script\s+type="application\/json"\s+id="evolution-bootstrap">([\s\S]*?)<\/script>/i.exec(
+      rendered,
+    );
+    expect(match?.[1]).toBeTruthy();
+    const parsedBootstrap = JSON.parse(match![1]!) as EvolutionBootstrapPayload;
+    expect(parsedBootstrap.items[0]?.publicTitle).toBe('</script><script>alert(1)</script>');
+    expect('deviceHash' in (parsedBootstrap.items[0] as unknown as Record<string, unknown>)).toBe(false);
+    expect('triageReason' in (parsedBootstrap.items[0] as unknown as Record<string, unknown>)).toBe(false);
   });
 });

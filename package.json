@@ -16,6 +16,9 @@
     "check:dry-run": "wrangler deploy --dry-run",
     "check:scope": "node scripts/check-tier-scope.mjs",
     "smoke:local": "node scripts/smoke-local.mjs",
+    "evolution:precheck": "node scripts/evolution-precheck.mjs",
+    "evolution:fetch": "node scripts/evolution-fetch.mjs",
+    "evolution:apply": "node scripts/evolution-apply.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run check:dry-run"
   },
   "devDependencies": {

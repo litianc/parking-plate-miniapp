@@ -1,4 +1,12 @@
 import { buildAmapUrl, buildBaiduMapsUrl } from '../geo';
+import {
+  A4_SHEET_PX,
+  BACK_MINIMAL_CAPTION,
+  PLATE_SIZE_PRESETS,
+  QR_SIZE_PRESETS,
+  computeFrontCardLayout,
+  computeQrPixelLayout,
+} from '../plate-spec';
 import { generateQrMatrix, renderQrSvg } from '../qrcode';
 import { escapeHtml } from '../security';
 import {
@@ -121,7 +129,31 @@ export function renderAdminDashboardPage(params: {
 }): string {
   const { settings, scanUrl, channels, recentRequests, blockedDevices, focusPlateTab } = params;
   const qr = generateQrMatrix(scanUrl);
-  const qrSvg = renderQrSvg(scanUrl, { margin: 2, darkColor: '#0f172a', lightColor: '#ffffff' });
+  const qrSvg = renderQrSvg(scanUrl, { margin: 3, darkColor: '#000000', lightColor: '#ffffff' });
+
+  const qrLayouts = {
+    compact24: computeQrPixelLayout(
+      qr.size,
+      QR_SIZE_PRESETS.compact24.sizePx,
+      QR_SIZE_PRESETS.compact24.quietModulesMin,
+    ),
+    standard32: computeQrPixelLayout(
+      qr.size,
+      QR_SIZE_PRESETS.standard32.sizePx,
+      QR_SIZE_PRESETS.standard32.quietModulesMin,
+    ),
+  };
+
+  const frontLayouts = {
+    cr80: {
+      compact24: computeFrontCardLayout('cr80', 'compact24'),
+      standard32: computeFrontCardLayout('cr80', 'standard32'),
+    },
+    business90: {
+      compact24: computeFrontCardLayout('business90', 'compact24'),
+      standard32: computeFrontCardLayout('business90', 'standard32'),
+    },
+  };
 
   const clientStateJson = JSON.stringify({
     scanUrl,
@@ -129,7 +161,15 @@ export function renderAdminDashboardPage(params: {
     qrModules: qr.modules,
     qrSize: qr.size,
     focusPlateTab: Boolean(focusPlateTab),
-  });
+    plateSpec: {
+      sizes: PLATE_SIZE_PRESETS,
+      qrSizes: QR_SIZE_PRESETS,
+      qrLayouts,
+      frontLayouts,
+      a4: A4_SHEET_PX,
+      backMinimalCaption: BACK_MINIMAL_CAPTION,
+    },
+  }).replace(/</g, '\\u003c');
 
   const channelPill = (ok: boolean, name: string, extra = '') =>
     `<span class="ch-pill ${ok ? 'ok' : 'off'}">${ok ? '●' : '○'} ${escapeHtml(name)}${extra ? ` (${escapeHtml(extra)})` : ''}</span>`;
@@ -212,6 +252,25 @@ th{color:var(--sub);font-weight:600}
 .style-opt.active{border-color:var(--gold);background:rgba(245,158,11,.14)}
 .style-opt strong{display:block;font-size:14px}
 .style-opt span{font-size:12px;color:var(--sub)}
+.plate-config-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
+@media(max-width:720px){.plate-config-grid{grid-template-columns:1fr}}
+.opt-group{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.opt-group-label{font-size:12px;color:var(--sub);font-weight:600;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
+.seg-group{display:flex;gap:8px;flex-wrap:wrap}
+.seg-btn{
+  flex:1 1 160px;appearance:none;border:1px solid var(--line);background:var(--card);color:var(--txt);
+  border-radius:10px;padding:8px 10px;text-align:left;cursor:pointer;font:inherit;
+}
+.seg-btn strong{display:block;font-size:13px;line-height:1.3}
+.seg-btn span{display:block;font-size:11.5px;color:var(--sub);margin-top:2px;line-height:1.35}
+.seg-btn.active{border-color:var(--gold);background:rgba(245,158,11,.15)}
+.seg-btn.active strong{color:#fef3c7}
+.btn.active-view{border-color:var(--gold);background:rgba(245,158,11,.15);color:#fef3c7}
+.spec-banner{
+  margin-bottom:12px;padding:9px 12px;border-radius:10px;background:rgba(15,23,42,.55);
+  border:1px solid var(--line);font-size:12.5px;color:#cbd5e1;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;
+}
+.spec-banner strong{color:#fde68a}
 .preview-stage{
   background:#090d12;border:1px solid var(--line);border-radius:16px;padding:24px 16px;
   display:flex;justify-content:center;align-items:center;min-height:290px;overflow:auto;
@@ -224,11 +283,13 @@ th{color:var(--sub);font-weight:600}
   transform:perspective(820px) rotateX(6deg);
 }
 .plate-card{
-  width:432px;height:264px; /* 90:55 aspect ratio */
-  border-radius:16px;padding:18px 20px;position:relative;overflow:hidden;
-  display:flex;justify-content:space-between;align-items:center;gap:16px;
+  width:410px;height:259px; /* default 85.5:54 CR80 aspect ratio */
+  border-radius:15px;padding:17px 19px;position:relative;overflow:hidden;
+  display:flex;justify-content:space-between;align-items:center;gap:14px;
   box-shadow:0 12px 28px rgba(0,0,0,.35);
 }
+.plate-card.size-cr80{width:410px;height:259px;border-radius:15px;padding:17px 19px;gap:14px}
+.plate-card.size-business90{width:432px;height:264px;border-radius:17px;padding:18px 20px;gap:16px}
 .plate-card.obsidian{
   background:linear-gradient(145deg,#131923 0%,#0b0f15 100%);color:#f9fafb;
   border:1.5px solid rgba(245,158,11,.38);
@@ -251,32 +312,62 @@ th{color:var(--sub);font-weight:600}
   position:absolute;top:0;left:0;right:0;height:5px;background:linear-gradient(90deg,#f59e0b,#ea580c,#f59e0b);
 }
 .p-left{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between;height:100%}
-.p-brand{font-size:11px;font-weight:700;letter-spacing:.1em;opacity:.75}
-.p-title{font-size:22px;font-weight:800;line-height:1.2;margin-top:6px}
+.p-brand{font-size:10.5px;font-weight:700;letter-spacing:.1em;opacity:.75}
+.p-title{font-size:20px;font-weight:800;line-height:1.2;margin-top:6px}
+.plate-card.size-business90 .p-title{font-size:22px}
+.plate-card.size-cr80.qr-standard32 .p-title{font-size:18.5px}
 .p-badge{
   display:inline-block;margin-top:8px;padding:3px 9px;border-radius:6px;
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;font-weight:700;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;font-weight:700;
   background:#059669;color:#fff;align-self:flex-start;
 }
-.p-slogan{font-size:12.5px;line-height:1.45;opacity:.86;margin-top:auto}
-.p-privacy{font-size:10.5px;opacity:.62;margin-top:6px}
+.p-slogan{font-size:12px;line-height:1.42;opacity:.86;margin-top:auto}
+.plate-card.size-cr80.qr-standard32 .p-slogan{font-size:11.5px}
+.p-privacy{font-size:10px;opacity:.62;margin-top:6px}
+.plate-card.size-cr80.qr-standard32 .p-privacy{font-size:9.5px}
 .p-right{
-  flex:0 0 148px;display:flex;flex-direction:column;align-items:center;justify-content:center;
-  background:#ffffff;padding:9px;border-radius:12px;border:1px solid rgba(15,23,42,.12);
+  flex:0 0 115px;width:115px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:#ffffff;padding:0 0 6px;border-radius:9px;border:1px solid rgba(15,23,42,.12);overflow:hidden;
 }
-.p-qr{width:126px;height:126px}
-.p-qr svg{width:100%;height:100%;display:block}
-.p-scan-tip{font-size:11px;font-weight:700;color:#0f172a;margin-top:5px;letter-spacing:.03em}
+.p-qr{width:115px;height:115px;background:#ffffff}
+.p-qr svg{width:100%;height:100%;display:block;image-rendering:pixelated}
+.p-scan-tip{font-size:10px;font-weight:700;color:#0f172a;margin-top:2px;letter-spacing:.03em;line-height:1.2}
+.plate-card.qr-compact24 .p-right{flex:0 0 115px;width:115px}
+.plate-card.qr-compact24 .p-qr{width:115px;height:115px}
+.plate-card.qr-compact24 .p-scan-tip{font-size:10px}
+.plate-card.qr-standard32 .p-right{flex:0 0 154px;width:154px;padding:0 0 7px;border-radius:10px}
+.plate-card.qr-standard32 .p-qr{width:154px;height:154px}
+.plate-card.qr-standard32 .p-scan-tip{font-size:11px;margin-top:3px}
+
+/* Minimalist Back Card */
+.plate-card.card-back{justify-content:center;align-items:center;flex-direction:column;text-align:center}
+.plate-card.card-back.obsidian{background:#0f1218;border:1.5px solid rgba(255,255,255,.08)}
+.plate-card.card-back.glacier{background:#ffffff;border:1.5px solid #e2e8f0}
+.plate-card.card-back.family{background:linear-gradient(145deg,#fffcf2 0%,#fdf4d7 100%);border:1.5px solid rgba(217,119,6,.24)}
+.back-inner{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:62%}
+.back-hairline{width:100%;height:1.5px;border-radius:999px}
+.plate-card.card-back.obsidian .back-hairline{
+  background:linear-gradient(90deg,transparent,rgba(245,158,11,.32) 35%,rgba(254,240,138,.48) 50%,rgba(245,158,11,.32) 65%,transparent);
+}
+.plate-card.card-back.glacier .back-hairline{
+  background:linear-gradient(90deg,transparent,rgba(15,23,42,.2) 50%,transparent);
+}
+.plate-card.card-back.family .back-hairline{
+  background:linear-gradient(90deg,transparent,rgba(217,119,6,.34) 50%,transparent);
+}
+.back-caption{font-size:10.5px;letter-spacing:.14em;font-weight:500}
+.plate-card.card-back.obsidian .back-caption{color:rgba(203,213,225,.45)}
+.plate-card.card-back.glacier .back-caption{color:rgba(71,85,105,.52)}
+.plate-card.card-back.family .back-caption{color:rgba(120,53,15,.48)}
 
 /* A4 Print Sheet (both screen A4 preview & @media print 1:1 physical mm) */
 .a4-sheet-preview{
   background:#fff;color:#111827;padding:24px;border-radius:10px;width:100%;max-width:620px;
 }
 .a4-header{font-size:13px;color:#475569;margin-bottom:14px;border-bottom:1px solid #e2e8f0;padding-bottom:8px}
-.crop-wrapper{
-  display:inline-block;padding:8px;border:1.5px dashed #94a3b8;border-radius:6px;margin-bottom:16px;
-}
-.crop-caption{font-size:11.5px;color:#64748b;margin-bottom:5px;font-weight:600}
+.crop-wrapper{display:inline-block;margin-bottom:16px}
+.crop-frame{display:inline-block;padding:0;border:1.5px dashed #94a3b8;line-height:0}
+.crop-caption{font-size:11.5px;color:#64748b;margin-bottom:6px;font-weight:600}
 
 #printOnlySheet{display:none}
 @media print{
@@ -286,24 +377,33 @@ th{color:var(--sub);font-weight:600}
   #printOnlySheet{display:block !important;font-family:"PingFang SC","Microsoft YaHei",sans-serif}
   .print-head{font-size:11pt;font-weight:700;margin-bottom:4mm;color:#111}
   .print-sub{font-size:8.5pt;color:#475569;margin-bottom:8mm}
-  .print-crop{
-    display:inline-block;padding:3mm;border:0.4mm dashed #64748b;margin-bottom:9mm;page-break-inside:avoid;
-  }
+  .print-crop{display:inline-block;margin-bottom:9mm;page-break-inside:avoid}
+  .print-cut-frame{display:inline-block;padding:0;border:0.35mm dashed #64748b;line-height:0}
   .print-tag{font-size:8pt;color:#475569;margin-bottom:2mm}
   .print-card{
-    width:90mm !important;height:55mm !important;
-    border-radius:3.5mm;padding:4.2mm 4.5mm;position:relative;overflow:hidden;
-    display:flex;justify-content:space-between;align-items:center;gap:3.5mm;
+    padding:3.8mm 4.2mm;position:relative;overflow:hidden;
+    display:flex;justify-content:space-between;align-items:center;gap:3.2mm;
     -webkit-print-color-adjust:exact;print-color-adjust:exact;
   }
-  .print-card .p-title{font-size:13.5pt}
-  .print-card .p-brand{font-size:7pt}
-  .print-card .p-badge{font-size:8.5pt;padding:0.8mm 2mm}
-  .print-card .p-slogan{font-size:7.8pt}
-  .print-card .p-privacy{font-size:6.5pt}
-  .print-card .p-right{flex:0 0 33mm;padding:2mm;border-radius:2.5mm}
-  .print-card .p-qr{width:28mm;height:28mm}
-  .print-card .p-scan-tip{font-size:6.8pt}
+  .print-card.size-cr80{width:85.5mm !important;height:54mm !important;border-radius:3.18mm}
+  .print-card.size-business90{width:90mm !important;height:55mm !important;border-radius:3.5mm}
+  .print-card .p-title{font-size:12.8pt}
+  .print-card.size-business90 .p-title{font-size:13.5pt}
+  .print-card.size-cr80.qr-standard32 .p-title{font-size:11.6pt}
+  .print-card .p-brand{font-size:6.8pt}
+  .print-card .p-badge{font-size:8.2pt;padding:0.8mm 2mm}
+  .print-card .p-slogan{font-size:7.6pt}
+  .print-card.size-cr80.qr-standard32 .p-slogan{font-size:7pt}
+  .print-card .p-privacy{font-size:6.2pt}
+  .print-card.qr-compact24 .p-right{flex:0 0 24mm;width:24mm;padding:0 0 1.3mm;border-radius:2mm}
+  .print-card.qr-compact24 .p-qr{width:24mm;height:24mm}
+  .print-card.qr-compact24 .p-scan-tip{font-size:6pt;margin-top:0.5mm}
+  .print-card.qr-standard32 .p-right{flex:0 0 32mm;width:32mm;padding:0 0 1.6mm;border-radius:2.2mm}
+  .print-card.qr-standard32 .p-qr{width:32mm;height:32mm}
+  .print-card.qr-standard32 .p-scan-tip{font-size:6.8pt;margin-top:0.7mm}
+  .print-card.card-back{justify-content:center;align-items:center;flex-direction:column}
+  .print-card.card-back .back-hairline{height:0.35mm}
+  .print-card.card-back .back-caption{font-size:6.5pt;letter-spacing:0.12em}
 }
 </style>
 </head>
@@ -476,7 +576,7 @@ th{color:var(--sub);font-weight:600}
   <div id="tab-plate" class="tab-pane" style="display:none">
     <section class="card">
       <h2>
-        <span>🪪 隐号挪车 · MaskMove 码牌生成器（离线纯矢量二维码 · 零外链）</span>
+        <span>🪪 隐号挪车 · MaskMove 码牌生成器（300 DPI / CR80 PVC / A4）</span>
       </h2>
       <div class="style-cards" id="styleSelector">
         <button type="button" class="style-opt active" data-style="obsidian">
@@ -493,19 +593,85 @@ th{color:var(--sub);font-weight:600}
         </button>
       </div>
 
-      <div class="btn-row" style="margin-bottom:14px;justify-content:space-between">
-        <div style="display:flex;gap:8px;flex-wrap:wrap" id="viewModeSelector">
-          <button type="button" class="btn active-view" data-view="windshield">🚘 前挡风玻璃预览</button>
-          <button type="button" class="btn" data-view="flat">🪪 1:1 平面卡片</button>
-          <button type="button" class="btn" data-view="a4">📄 A4 双卡裁切排版</button>
+      <div class="plate-config-grid">
+        <div class="opt-group">
+          <div class="opt-group-label"><span>📐 卡片物理尺寸（300 DPI 原尺寸导出）</span></div>
+          <div class="seg-group" id="sizeSelector">
+            <button type="button" class="seg-btn active" data-size="cr80">
+              <strong>85.5 × 54 mm（淘宝 PVC 银行卡直印 · CR80 标准）</strong>
+              <span>1010×638 px · 满出血免裁切，直传淘宝做 0.76mm 哑光双面 PVC 卡</span>
+            </button>
+            <button type="button" class="seg-btn" data-size="business90">
+              <strong>90 × 55 mm（名片 / A4 过塑裁剪版）</strong>
+              <span>1063×650 px · 兼容名片卡套与家用 A4 打印过塑裁切</span>
+            </button>
+          </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn btn-gold" id="downloadPngBtn">📥 下载 300 DPI PNG (1063×650)</button>
-          <button type="button" class="btn" id="downloadA4PngBtn">🖼️ 下载 A4 排版 PNG</button>
-          <button type="button" class="btn btn-emerald" id="printA4Btn">🖨️ A4 1:1 直接打印（主卡+备用卡）</button>
+
+        <div class="opt-group">
+          <div class="opt-group-label"><span>🔍 二维码尺寸模式（防远距偷扫优化）</span></div>
+          <div class="seg-group" id="qrSizeSelector">
+            <button type="button" class="seg-btn active" data-qr-size="compact24">
+              <strong>2.4 cm 防远扫小码（推荐）</strong>
+              <span>283×283 px · 走近 20–40cm 秒扫，1米外难偷扫</span>
+            </button>
+            <button type="button" class="seg-btn" data-qr-size="standard32">
+              <strong>3.2 cm 标准码（常规尺寸）</strong>
+              <span>378×378 px · 常规易扫尺寸，远距容错更高</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="opt-group">
+          <div class="opt-group-label"><span>🫥 素面背卡样式（平时反插卡袋隐藏二维码）</span></div>
+          <div class="seg-group" id="backCaptionSelector">
+            <button type="button" class="seg-btn active" data-back-caption="blank">
+              <strong>纯素面无字</strong>
+              <span>仅保留极细星环/主题暗线，反插即彻底隐身</span>
+            </button>
+            <button type="button" class="seg-btn" data-back-caption="minimal">
+              <strong>极小字「正常停放中 · MaskMove」</strong>
+              <span>超淡哑光提示语，美观低调不漏码</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="opt-group">
+          <div class="opt-group-label"><span>📄 A4 1:1 裁切排版组合</span></div>
+          <div class="seg-group" id="a4LayoutSelector">
+            <button type="button" class="seg-btn active" data-a4-layout="front_back">
+              <strong>正面 + 素面背卡</strong>
+              <span>家用 A4 剪裁对折过塑，正反两用</span>
+            </button>
+            <button type="button" class="seg-btn" data-a4-layout="double_front">
+              <strong>2× 正面（主卡 + 备用卡）</strong>
+              <span>前挡主卡 + 副驾 / 家中留存备用</span>
+            </button>
+          </div>
         </div>
       </div>
 
+      <div class="btn-row" style="margin-bottom:12px;justify-content:space-between;align-items:center">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <div style="display:flex;gap:6px;flex-wrap:wrap" id="viewModeSelector">
+            <button type="button" class="btn active-view" data-view="windshield">🚘 前挡风玻璃预览</button>
+            <button type="button" class="btn" data-view="flat">🪪 1:1 平面卡片</button>
+            <button type="button" class="btn" data-view="a4">📄 A4 裁切排版</button>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap" id="cardSideSelector">
+            <button type="button" class="btn active-view" data-side="front">正面</button>
+            <button type="button" class="btn" data-side="back">背面 · 素面隐藏</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-gold" id="downloadPngBtn">📥 下载正面 PNG (300 DPI · 1010×638)</button>
+          <button type="button" class="btn" id="downloadBackPngBtn">🖤 导出配套素面背卡 PNG（300 DPI · 1010×638）</button>
+          <button type="button" class="btn" id="downloadA4PngBtn">🖼️ 下载 A4 排版 PNG</button>
+          <button type="button" class="btn btn-emerald" id="printA4Btn">🖨️ A4 1:1 直接打印</button>
+        </div>
+      </div>
+
+      <div class="spec-banner" id="plateSpecBanner"></div>
       <div class="preview-stage" id="previewStage"></div>
     </section>
   </div>
@@ -610,9 +776,14 @@ th{color:var(--sub);font-weight:600}
 <script>
 (function(){
   var STATE = ${clientStateJson};
-  var QR_SVG = ${JSON.stringify(qrSvg)};
+  var QR_SVG = ${JSON.stringify(qrSvg).replace(/</g, '\\u003c')};
   var currentStyle = 'obsidian';
+  var currentSize = 'cr80';
+  var currentQrSize = 'compact24';
   var currentView = 'windshield';
+  var currentSide = 'front';
+  var currentBackCaption = 'blank';
+  var currentA4Layout = 'front_back';
 
   function esc(s) {
     return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -635,73 +806,246 @@ th{color:var(--sub);font-weight:600}
   }
   if (STATE.focusPlateTab) switchTab('plate');
 
-  // Card HTML builder
-  function buildCardInnerHtml(style, extraClass) {
+  function getSizeSpec() {
+    return STATE.plateSpec.sizes[currentSize];
+  }
+
+  function getQrSpec() {
+    return STATE.plateSpec.qrSizes[currentQrSize];
+  }
+
+  function getQrLayout() {
+    return STATE.plateSpec.qrLayouts[currentQrSize];
+  }
+
+  function setActiveInGroup(selector, attrName, attrVal, activeClass) {
+    var btns = document.querySelectorAll(selector);
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle(activeClass, btns[i].getAttribute(attrName) === attrVal);
+    }
+  }
+
+  function syncPlateControlsUi() {
+    var sizeSpec = getSizeSpec();
+    var qrSpec = getQrSpec();
+    var qrLayout = getQrLayout();
+
+    setActiveInGroup('#styleSelector .style-opt', 'data-style', currentStyle, 'active');
+    setActiveInGroup('#sizeSelector .seg-btn', 'data-size', currentSize, 'active');
+    setActiveInGroup('#qrSizeSelector .seg-btn', 'data-qr-size', currentQrSize, 'active');
+    setActiveInGroup('#backCaptionSelector .seg-btn', 'data-back-caption', currentBackCaption, 'active');
+    setActiveInGroup('#a4LayoutSelector .seg-btn', 'data-a4-layout', currentA4Layout, 'active');
+    setActiveInGroup('#viewModeSelector .btn', 'data-view', currentView, 'active-view');
+    setActiveInGroup('#cardSideSelector .btn', 'data-side', currentSide, 'active-view');
+
+    var dimText = sizeSpec.widthPx + '×' + sizeSpec.heightPx;
+    document.getElementById('downloadPngBtn').textContent = '📥 下载正面 PNG (300 DPI · ' + dimText + ')';
+    document.getElementById('downloadBackPngBtn').textContent =
+      '🖤 导出配套素面背卡 PNG（300 DPI · ' + dimText + '）';
+
+    var banner = document.getElementById('plateSpecBanner');
+    var pvcHint =
+      currentSize === 'cr80'
+        ? '淘宝方案 1（纯静电卡袋 + 0.76mm 哑光双面 PVC 银行卡）：直接上传正面 + 素面背卡 PNG，无需手动裁剪'
+        : '家用 A4 打印过塑或名片卡套：打印时务必勾选「实际大小 / 100% 缩放」沿虚线裁切';
+    banner.innerHTML =
+      '<span><strong>物理尺寸：</strong>' +
+      esc(sizeSpec.widthMm + ' × ' + sizeSpec.heightMm + ' mm') +
+      '（' +
+      dimText +
+      ' px @ 300 DPI）</span>' +
+      '<span><strong>二维码：</strong>' +
+      esc(qrSpec.name) +
+      ' · ' +
+      qrSpec.sizeMm +
+      '×' +
+      qrSpec.sizeMm +
+      ' mm（' +
+      qrSpec.sizePx +
+      '×' +
+      qrSpec.sizePx +
+      ' px，整数网格 ' +
+      qrLayout.cellPx +
+      'px/格 + ' +
+      qrLayout.quietPx +
+      'px 纯白留边）</span>' +
+      '<span>' +
+      esc(pvcHint) +
+      '</span>';
+  }
+
+  // Card HTML builders
+  function buildFrontCardHtml(style, extraClass) {
     var s = STATE.settings;
-    var badge = (s.showPlate && s.maskedPlate) ? ('<div class="p-badge">' + esc(s.maskedPlate) + '</div>') : '';
+    var badge = s.showPlate && s.maskedPlate ? '<div class="p-badge">' + esc(s.maskedPlate) + '</div>' : '';
     var brandLabel = style === 'family' ? '隐号挪车 · MASKMOVE · 温馨停靠' : '隐号挪车 · MASKMOVE';
-    return '<div class="' + (extraClass || 'plate-card') + ' ' + style + '">' +
+    var cls =
+      (extraClass || 'plate-card') +
+      ' ' +
+      style +
+      ' size-' +
+      currentSize +
+      ' qr-' +
+      currentQrSize;
+    return (
+      '<div class="' +
+      cls +
+      '">' +
       '<div class="ring-bar"></div>' +
       '<div class="p-left">' +
-        '<div>' +
-          '<div class="p-brand">' + brandLabel + '</div>' +
-          '<div class="p-title">' + esc(s.carTitle) + '</div>' +
-          badge +
-        '</div>' +
-        '<div>' +
-          '<div class="p-slogan">' + esc(s.slogan) + '</div>' +
-          '<div class="p-privacy">不留明文号 · 扫码免关注直达 · 零广告 · 实时回执</div>' +
-        '</div>' +
+      '<div>' +
+      '<div class="p-brand">' +
+      brandLabel +
+      '</div>' +
+      '<div class="p-title">' +
+      esc(s.carTitle) +
+      '</div>' +
+      badge +
+      '</div>' +
+      '<div>' +
+      '<div class="p-slogan">' +
+      esc(s.slogan) +
+      '</div>' +
+      '<div class="p-privacy">不留明文号 · 扫码免关注直达 · 零广告 · 实时回执</div>' +
+      '</div>' +
       '</div>' +
       '<div class="p-right">' +
-        '<div class="p-qr">' + QR_SVG + '</div>' +
-        '<div class="p-scan-tip">扫码一键呼叫车主</div>' +
+      '<div class="p-qr">' +
+      QR_SVG +
       '</div>' +
-    '</div>';
+      '<div class="p-scan-tip">扫码一键呼叫车主</div>' +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  function buildBackCardHtml(style, extraClass) {
+    var cls = (extraClass || 'plate-card') + ' card-back ' + style + ' size-' + currentSize;
+    var captionHtml =
+      currentBackCaption === 'minimal'
+        ? '<div class="back-caption">' + esc(STATE.plateSpec.backMinimalCaption) + '</div>'
+        : '';
+    return (
+      '<div class="' +
+      cls +
+      '">' +
+      '<div class="back-inner">' +
+      '<div class="back-hairline"></div>' +
+      captionHtml +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  function buildSelectedSideCardHtml(style, extraClass) {
+    return currentSide === 'back' ? buildBackCardHtml(style, extraClass) : buildFrontCardHtml(style, extraClass);
   }
 
   function renderPreviewAndPrintSheet() {
+    syncPlateControlsUi();
+    var sizeSpec = getSizeSpec();
+    var qrSpec = getQrSpec();
+    var sizeLabel = sizeSpec.widthMm + ' × ' + sizeSpec.heightMm + ' mm';
+    var secondCardHtml =
+      currentA4Layout === 'front_back'
+        ? buildBackCardHtml(currentStyle, 'plate-card')
+        : buildFrontCardHtml(currentStyle, 'plate-card');
+    var secondCaption =
+      currentA4Layout === 'front_back'
+        ? '✂️ 配套素面背卡（反插隐藏 · ' + sizeLabel + '）'
+        : '✂️ 备用卡（副驾侧窗 / 家中留存 · ' + sizeLabel + '）';
+
     var stage = document.getElementById('previewStage');
     if (currentView === 'windshield') {
-      stage.innerHTML = '<div class="windshield-scene">' + buildCardInnerHtml(currentStyle, 'plate-card') + '</div>';
+      stage.innerHTML =
+        '<div class="windshield-scene">' + buildSelectedSideCardHtml(currentStyle, 'plate-card') + '</div>';
     } else if (currentView === 'flat') {
-      stage.innerHTML = buildCardInnerHtml(currentStyle, 'plate-card');
+      stage.innerHTML = buildSelectedSideCardHtml(currentStyle, 'plate-card');
     } else {
+      var a4Title =
+        currentA4Layout === 'front_back'
+          ? 'A4 1:1 裁切打印排版（' + sizeLabel + ' · 正面 + 素面背卡 · 二维码 ' + qrSpec.sizeMm + 'mm）'
+          : 'A4 1:1 裁切打印排版（' + sizeLabel + ' × 2 张正面 · 二维码 ' + qrSpec.sizeMm + 'mm）';
       stage.innerHTML =
         '<div class="a4-sheet-preview">' +
-          '<div class="a4-header"><strong>A4 1:1 裁切打印排版（90×55mm 标准名片尺寸 × 2 张）</strong> · 沿虚线剪裁即可过塑或放入亚克力卡槽</div>' +
-          '<div class="crop-wrapper"><div class="crop-caption">✂️ 主卡（前挡风玻璃左下角） · 90mm × 55mm</div>' + buildCardInnerHtml(currentStyle, 'plate-card') + '</div><br>' +
-          '<div class="crop-wrapper"><div class="crop-caption">✂️ 备用卡（副驾侧窗 / 家中留存） · 90mm × 55mm</div>' + buildCardInnerHtml(currentStyle, 'plate-card') + '</div>' +
+        '<div class="a4-header"><strong>' +
+        esc(a4Title) +
+        '</strong> · 沿虚线剪裁即可过塑或放入前挡静电卡袋</div>' +
+        '<div class="crop-wrapper"><div class="crop-caption">✂️ 正面主卡（前挡风玻璃左下角 · ' +
+        esc(sizeLabel) +
+        '）</div><div class="crop-frame">' +
+        buildFrontCardHtml(currentStyle, 'plate-card') +
+        '</div></div><br>' +
+        '<div class="crop-wrapper"><div class="crop-caption">' +
+        esc(secondCaption) +
+        '</div><div class="crop-frame">' +
+        secondCardHtml +
+        '</div></div>' +
         '</div>';
     }
 
+    var printSecondCardHtml =
+      currentA4Layout === 'front_back'
+        ? buildBackCardHtml(currentStyle, 'plate-card print-card')
+        : buildFrontCardHtml(currentStyle, 'plate-card print-card');
     var printSheet = document.getElementById('printOnlySheet');
     printSheet.innerHTML =
-      '<div class="print-head">隐号挪车 · MaskMove · A4 1:1 原尺寸打印页（90mm × 55mm）</div>' +
-      '<div class="print-sub">打印提示：请在系统打印对话框中勾选“实际大小 / 100% 缩放”并开启“打印背景图形”，沿虚线框裁切。</div>' +
-      '<div class="print-crop"><div class="print-tag">✂️ 主卡 · 前挡风玻璃（90×55mm）</div>' + buildCardInnerHtml(currentStyle, 'plate-card print-card') + '</div><br>' +
-      '<div class="print-crop"><div class="print-tag">✂️ 备用卡 · 副驾 / 备用（90×55mm）</div>' + buildCardInnerHtml(currentStyle, 'plate-card print-card') + '</div>';
+      '<div class="print-head">隐号挪车 · MaskMove · A4 1:1 原尺寸打印页（' +
+      esc(sizeLabel) +
+      ' · 二维码 ' +
+      qrSpec.sizeMm +
+      'mm）</div>' +
+      '<div class="print-sub">打印提示：请在系统打印对话框中勾选“实际大小 / 100% 缩放”并开启“打印背景图形”，沿虚线框 1:1 裁切。</div>' +
+      '<div class="print-crop"><div class="print-tag">✂️ 正面主卡 · 前挡风玻璃（' +
+      esc(sizeLabel) +
+      '）</div><div class="print-cut-frame">' +
+      buildFrontCardHtml(currentStyle, 'plate-card print-card') +
+      '</div></div><br>' +
+      '<div class="print-crop"><div class="print-tag">' +
+      esc(secondCaption) +
+      '</div><div class="print-cut-frame">' +
+      printSecondCardHtml +
+      '</div></div>';
   }
 
-  var styleBtns = document.querySelectorAll('#styleSelector .style-opt');
-  for (var i = 0; i < styleBtns.length; i++) {
-    styleBtns[i].addEventListener('click', function() {
-      for (var j = 0; j < styleBtns.length; j++) styleBtns[j].classList.remove('active');
-      this.classList.add('active');
-      currentStyle = this.getAttribute('data-style') || 'obsidian';
-      renderPreviewAndPrintSheet();
-    });
+  function bindSelector(selector, attrName, onSelect) {
+    var btns = document.querySelectorAll(selector);
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function() {
+        var val = this.getAttribute(attrName);
+        if (val) {
+          onSelect(val);
+          renderPreviewAndPrintSheet();
+        }
+      });
+    }
   }
 
-  var viewBtns = document.querySelectorAll('#viewModeSelector .btn');
-  for (var i = 0; i < viewBtns.length; i++) {
-    viewBtns[i].addEventListener('click', function() {
-      currentView = this.getAttribute('data-view') || 'windshield';
-      renderPreviewAndPrintSheet();
-    });
-  }
+  bindSelector('#styleSelector .style-opt', 'data-style', function(val) {
+    currentStyle = val;
+  });
+  bindSelector('#sizeSelector .seg-btn', 'data-size', function(val) {
+    currentSize = val;
+  });
+  bindSelector('#qrSizeSelector .seg-btn', 'data-qr-size', function(val) {
+    currentQrSize = val;
+  });
+  bindSelector('#backCaptionSelector .seg-btn', 'data-back-caption', function(val) {
+    currentBackCaption = val;
+    if (currentView !== 'a4') currentSide = 'back';
+  });
+  bindSelector('#a4LayoutSelector .seg-btn', 'data-a4-layout', function(val) {
+    currentA4Layout = val;
+  });
+  bindSelector('#viewModeSelector .btn', 'data-view', function(val) {
+    currentView = val;
+  });
+  bindSelector('#cardSideSelector .btn', 'data-side', function(val) {
+    currentSide = val;
+    if (currentView === 'a4') currentView = 'windshield';
+  });
 
-  // Canvas 300 DPI Card Drawer (1063 x 650 px = 90mm x 55mm @ 300 DPI)
+  // Canvas 300 DPI Card Drawer (supports 1010x638 CR80 & 1063x650 Business Card)
   function roundRect(ctx, x, y, w, h, r) {
     ctx.beginPath();
     ctx.moveTo(x + r, y);
@@ -732,13 +1076,23 @@ th{color:var(--sub);font-weight:600}
     }
   }
 
-  function drawCardOnCanvas(ctx, ox, oy, W, H, style) {
-    var s = STATE.settings;
-    ctx.save();
-    ctx.translate(ox, oy);
+  function fitCanvasText(ctx, text, weight, startPx, minPx, maxWidth, fontFamily) {
+    var px = startPx;
+    while (px > minPx) {
+      ctx.font = weight + ' ' + px + 'px ' + fontFamily;
+      if (ctx.measureText(text).width <= maxWidth) break;
+      px -= 2;
+    }
+    ctx.font = weight + ' ' + px + 'px ' + fontFamily;
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    var out = text;
+    while (out.length > 1 && ctx.measureText(out + '…').width > maxWidth) {
+      out = out.slice(0, -1);
+    }
+    return out + '…';
+  }
 
-    // Card background
-    roundRect(ctx, 0, 0, W, H, 38);
+  function fillCardThemeBackground(ctx, W, H, style) {
     if (style === 'obsidian') {
       var grad = ctx.createLinearGradient(0, 0, W, H);
       grad.addColorStop(0, '#131923');
@@ -752,14 +1106,10 @@ th{color:var(--sub);font-weight:600}
       fgrad.addColorStop(1, '#fef3c7');
       ctx.fillStyle = fgrad;
     }
-    ctx.fill();
+    ctx.fillRect(0, 0, W, H);
+  }
 
-    // Border
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = style === 'obsidian' ? '#b45309' : (style === 'glacier' ? '#cbd5e1' : '#f59e0b');
-    ctx.stroke();
-
-    // Top Star-Ring bar
+  function drawTopAccentBar(ctx, W, style, insetY) {
     if (style === 'obsidian') {
       var rgrad = ctx.createLinearGradient(60, 0, W - 60, 0);
       rgrad.addColorStop(0, 'rgba(217,119,6,0)');
@@ -768,84 +1118,267 @@ th{color:var(--sub);font-weight:600}
       rgrad.addColorStop(0.75, '#d97706');
       rgrad.addColorStop(1, 'rgba(217,119,6,0)');
       ctx.fillStyle = rgrad;
-      ctx.fillRect(60, 2, W - 120, 10);
+      ctx.fillRect(60, insetY, W - 120, 10);
     } else {
       ctx.fillStyle = style === 'glacier' ? '#0f172a' : '#f59e0b';
-      ctx.fillRect(0, 0, W, 12);
+      ctx.fillRect(0, insetY, W, 12);
+    }
+  }
+
+  function drawFrontCardOnCanvas(ctx, ox, oy, sizeId, style, qrSizeId, fullBleed) {
+    var s = STATE.settings;
+    var sizeSpec = STATE.plateSpec.sizes[sizeId];
+    var layout = STATE.plateSpec.frontLayouts[sizeId][qrSizeId];
+    var qrLayout = STATE.plateSpec.qrLayouts[qrSizeId];
+    var W = sizeSpec.widthPx;
+    var H = sizeSpec.heightPx;
+    var R = sizeSpec.cornerRadiusPx;
+    var fontStack = '-apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+
+    ctx.save();
+    ctx.translate(ox, oy);
+
+    if (fullBleed) {
+      fillCardThemeBackground(ctx, W, H, style);
+      ctx.save();
+      roundRect(ctx, 12, 12, W - 24, H - 24, Math.max(10, R - 10));
+      ctx.clip();
+      drawTopAccentBar(ctx, W, style, 12);
+      ctx.restore();
+      roundRect(ctx, 12, 12, W - 24, H - 24, Math.max(10, R - 10));
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle =
+        style === 'obsidian'
+          ? 'rgba(245,158,11,0.42)'
+          : style === 'glacier'
+            ? '#cbd5e1'
+            : 'rgba(245,158,11,0.75)';
+      ctx.stroke();
+    } else {
+      ctx.save();
+      roundRect(ctx, 0, 0, W, H, R);
+      ctx.clip();
+      fillCardThemeBackground(ctx, W, H, style);
+      drawTopAccentBar(ctx, W, style, 0);
+      ctx.restore();
+      roundRect(ctx, 0, 0, W, H, R);
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = style === 'obsidian' ? '#b45309' : style === 'glacier' ? '#cbd5e1' : '#f59e0b';
+      ctx.stroke();
     }
 
-    var fg = style === 'obsidian' ? '#f9fafb' : (style === 'glacier' ? '#0f172a' : '#451a03');
-    var subFg = style === 'obsidian' ? '#cbd5e1' : (style === 'glacier' ? '#475569' : '#78350f');
+    var fg = style === 'obsidian' ? '#f9fafb' : style === 'glacier' ? '#0f172a' : '#451a03';
+    var subFg = style === 'obsidian' ? '#cbd5e1' : style === 'glacier' ? '#475569' : '#78350f';
+    var lx = layout.leftX;
 
     // Brand tag
     ctx.fillStyle = style === 'obsidian' ? '#fcd34d' : subFg;
-    ctx.font = '700 26px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillText(style === 'family' ? '隐号挪车 · MASKMOVE · 温馨停靠' : '隐号挪车 · MASKMOVE', 54, 82);
+    ctx.font = '700 25px ' + fontStack;
+    ctx.fillText(style === 'family' ? '隐号挪车 · MASKMOVE · 温馨停靠' : '隐号挪车 · MASKMOVE', lx, 84);
 
     // Main title
     ctx.fillStyle = fg;
-    ctx.font = '800 54px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillText(s.carTitle, 54, 154);
+    var fittedTitle = fitCanvasText(ctx, s.carTitle, '800', 52, 34, layout.leftMaxWidth, fontStack);
+    ctx.fillText(fittedTitle, lx, 154);
 
     // Masked plate badge
     if (s.showPlate && s.maskedPlate) {
-      ctx.font = '700 32px ui-monospace,SFMono-Regular,Menlo,monospace';
-      var pw = ctx.measureText(s.maskedPlate).width + 38;
-      roundRect(ctx, 54, 182, pw, 52, 14);
+      var monoFont = 'ui-monospace,SFMono-Regular,Menlo,monospace';
+      var fittedPlate = fitCanvasText(
+        ctx,
+        s.maskedPlate,
+        '700',
+        31,
+        24,
+        Math.max(120, layout.leftMaxWidth - 38),
+        monoFont,
+      );
+      var pw = ctx.measureText(fittedPlate).width + 38;
+      roundRect(ctx, lx, 182, pw, 52, 14);
       ctx.fillStyle = '#059669';
       ctx.fill();
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(s.maskedPlate, 73, 219);
+      ctx.fillText(fittedPlate, lx + 19, 219);
     }
 
     // Slogan
     ctx.fillStyle = subFg;
-    ctx.font = '500 31px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    wrapCanvasText(ctx, s.slogan, 54, 480, 560, 44, 2);
+    var sloganFontPx = layout.leftMaxWidth < 530 ? 28 : 30;
+    ctx.font = '500 ' + sloganFontPx + 'px ' + fontStack;
+    wrapCanvasText(ctx, s.slogan, lx, H - 158, layout.leftMaxWidth, 42, 2);
 
     // Privacy footer
     ctx.fillStyle = subFg;
     ctx.globalAlpha = 0.78;
-    ctx.font = '500 24px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillText('不留明文号 · 扫码免关注直达 · 零广告 · 实时回执', 54, 594);
+    var fittedFooter = fitCanvasText(
+      ctx,
+      '不留明文号 · 扫码免关注直达 · 零广告 · 实时回执',
+      '500',
+      23,
+      16,
+      layout.leftMaxWidth,
+      fontStack,
+    );
+    ctx.fillText(fittedFooter, lx, H - 54);
     ctx.globalAlpha = 1;
 
-    // Right QR white mount
-    var boxW = 366, boxH = 420;
-    var boxX = W - boxW - 50, boxY = Math.round((H - boxH) / 2);
-    roundRect(ctx, boxX, boxY, boxW, boxH, 26);
+    // Right QR pure-white mount (283x283 @ 2.4cm or 378x378 @ 3.2cm)
+    roundRect(
+      ctx,
+      layout.qrMountX,
+      layout.qrMountY,
+      layout.qrMountWidth,
+      layout.qrMountHeight,
+      layout.qrMountRadiusPx,
+    );
     ctx.fillStyle = '#ffffff';
     ctx.fill();
     ctx.lineWidth = 2;
     ctx.strokeStyle = 'rgba(15,23,42,0.14)';
     ctx.stroke();
 
-    // Crisp QR matrix rendering
+    // Crisp integer-pixel QR modules: pure #000000 on pure #FFFFFF
     var mods = STATE.qrModules;
-    var qSize = STATE.qrSize;
-    var margin = 2;
-    var totalMods = qSize + margin * 2;
-    var cell = Math.floor(316 / totalMods);
-    var qrDrawSize = cell * totalMods;
-    var qx = boxX + Math.round((boxW - qrDrawSize) / 2);
-    var qy = boxY + 22;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(qx, qy, qrDrawSize, qrDrawSize);
-    ctx.fillStyle = '#0f172a';
+    var qSize = qrLayout.qrSize;
+    var cell = qrLayout.cellPx;
+    var qx = Math.round(layout.qrBoxX) + qrLayout.quietPx;
+    var qy = Math.round(layout.qrBoxY) + qrLayout.quietPx;
+    ctx.fillStyle = '#000000';
     for (var r = 0; r < qSize; r++) {
       for (var c = 0; c < qSize; c++) {
         if (mods[r][c]) {
-          ctx.fillRect(qx + (c + margin) * cell, qy + (r + margin) * cell, cell, cell);
+          ctx.fillRect(qx + c * cell, qy + r * cell, cell, cell);
         }
       }
     }
 
     ctx.fillStyle = '#0f172a';
-    ctx.font = '700 27px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.font = '700 ' + layout.qrTipFontPx + 'px ' + fontStack;
     var tip = '扫码一键呼叫车主';
     var tw = ctx.measureText(tip).width;
-    ctx.fillText(tip, boxX + Math.round((boxW - tw) / 2), boxY + boxH - 26);
+    ctx.fillText(tip, layout.qrMountX + Math.round((layout.qrMountWidth - tw) / 2), layout.qrTipY);
 
+    ctx.restore();
+  }
+
+  function drawBackCardOnCanvas(ctx, ox, oy, sizeId, style, backCaptionMode, fullBleed) {
+    var sizeSpec = STATE.plateSpec.sizes[sizeId];
+    var W = sizeSpec.widthPx;
+    var H = sizeSpec.heightPx;
+    var R = sizeSpec.cornerRadiusPx;
+    var fontStack = '-apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+
+    ctx.save();
+    ctx.translate(ox, oy);
+
+    function fillBackSurface() {
+      if (style === 'obsidian') {
+        ctx.fillStyle = '#0f1218';
+      } else if (style === 'glacier') {
+        ctx.fillStyle = '#ffffff';
+      } else {
+        var bgrad = ctx.createLinearGradient(0, 0, W, H);
+        bgrad.addColorStop(0, '#fffcf2');
+        bgrad.addColorStop(1, '#fdf4d7');
+        ctx.fillStyle = bgrad;
+      }
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    if (fullBleed) {
+      fillBackSurface();
+      roundRect(ctx, 12, 12, W - 24, H - 24, Math.max(10, R - 10));
+      ctx.lineWidth = 2;
+      ctx.strokeStyle =
+        style === 'obsidian'
+          ? 'rgba(255,255,255,0.08)'
+          : style === 'glacier'
+            ? '#e2e8f0'
+            : 'rgba(217,119,6,0.22)';
+      ctx.stroke();
+    } else {
+      ctx.save();
+      roundRect(ctx, 0, 0, W, H, R);
+      ctx.clip();
+      fillBackSurface();
+      ctx.restore();
+      roundRect(ctx, 0, 0, W, H, R);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle =
+        style === 'obsidian'
+          ? 'rgba(148,163,184,0.35)'
+          : style === 'glacier'
+            ? '#cbd5e1'
+            : 'rgba(217,119,6,0.45)';
+      ctx.stroke();
+    }
+
+    // Ultra-subtle centered theme hairline
+    var lineW = Math.round(W * 0.52);
+    var lineX = Math.round((W - lineW) / 2);
+    var lineY = backCaptionMode === 'minimal' ? Math.round(H * 0.46) : Math.round(H * 0.5);
+    var hgrad = ctx.createLinearGradient(lineX, 0, lineX + lineW, 0);
+    if (style === 'obsidian') {
+      hgrad.addColorStop(0, 'rgba(245,158,11,0)');
+      hgrad.addColorStop(0.35, 'rgba(245,158,11,0.34)');
+      hgrad.addColorStop(0.5, 'rgba(254,240,138,0.52)');
+      hgrad.addColorStop(0.65, 'rgba(245,158,11,0.34)');
+      hgrad.addColorStop(1, 'rgba(245,158,11,0)');
+    } else if (style === 'glacier') {
+      hgrad.addColorStop(0, 'rgba(15,23,42,0)');
+      hgrad.addColorStop(0.5, 'rgba(15,23,42,0.2)');
+      hgrad.addColorStop(1, 'rgba(15,23,42,0)');
+    } else {
+      hgrad.addColorStop(0, 'rgba(217,119,6,0)');
+      hgrad.addColorStop(0.5, 'rgba(217,119,6,0.34)');
+      hgrad.addColorStop(1, 'rgba(217,119,6,0)');
+    }
+    ctx.fillStyle = hgrad;
+    ctx.fillRect(lineX, lineY, lineW, 3);
+
+    if (backCaptionMode === 'minimal') {
+      var cap = STATE.plateSpec.backMinimalCaption;
+      ctx.fillStyle =
+        style === 'obsidian'
+          ? 'rgba(203,213,225,0.45)'
+          : style === 'glacier'
+            ? 'rgba(71,85,105,0.52)'
+            : 'rgba(120,53,15,0.48)';
+      ctx.font = '500 22px ' + fontStack;
+      var cw = ctx.measureText(cap).width;
+      ctx.fillText(cap, Math.round((W - cw) / 2), lineY + 46);
+    }
+
+    ctx.restore();
+  }
+
+  function drawCropMarks(ctx, x, y, w, h) {
+    ctx.save();
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([12, 10]);
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+    var gap = 10;
+    var len = 24;
+    var corners = [
+      [x, y, -1, -1],
+      [x + w, y, 1, -1],
+      [x, y + h, -1, 1],
+      [x + w, y + h, 1, 1],
+    ];
+    for (var i = 0; i < corners.length; i++) {
+      var cx = corners[i][0];
+      var cy = corners[i][1];
+      var dx = corners[i][2];
+      var dy = corners[i][3];
+      ctx.beginPath();
+      ctx.moveTo(cx + dx * gap, cy);
+      ctx.lineTo(cx + dx * (gap + len), cy);
+      ctx.moveTo(cx, cy + dy * gap);
+      ctx.lineTo(cx, cy + dy * (gap + len));
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -857,51 +1390,115 @@ th{color:var(--sub);font-weight:600}
   }
 
   document.getElementById('downloadPngBtn').addEventListener('click', function() {
+    var sizeSpec = getSizeSpec();
+    var qrSpec = getQrSpec();
     var canvas = document.createElement('canvas');
-    canvas.width = 1063;
-    canvas.height = 650;
+    canvas.width = sizeSpec.widthPx;
+    canvas.height = sizeSpec.heightPx;
     var ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
-    drawCardOnCanvas(ctx, 0, 0, 1063, 650, currentStyle);
-    triggerCanvasDownload(canvas, '隐号挪车_MaskMove_' + currentStyle + '_300DPI_90x55mm.png');
+    drawFrontCardOnCanvas(ctx, 0, 0, currentSize, currentStyle, currentQrSize, true);
+    triggerCanvasDownload(
+      canvas,
+      '隐号挪车_MaskMove_' +
+        currentStyle +
+        '_' +
+        sizeSpec.fileSuffix +
+        '_' +
+        qrSpec.fileSuffix +
+        '_300DPI.png',
+    );
+  });
+
+  document.getElementById('downloadBackPngBtn').addEventListener('click', function() {
+    var sizeSpec = getSizeSpec();
+    var canvas = document.createElement('canvas');
+    canvas.width = sizeSpec.widthPx;
+    canvas.height = sizeSpec.heightPx;
+    var ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    drawBackCardOnCanvas(ctx, 0, 0, currentSize, currentStyle, currentBackCaption, true);
+    triggerCanvasDownload(
+      canvas,
+      '隐号挪车_MaskMove_素面背卡_' +
+        currentStyle +
+        '_' +
+        currentBackCaption +
+        '_' +
+        sizeSpec.fileSuffix +
+        '_300DPI.png',
+    );
   });
 
   document.getElementById('downloadA4PngBtn').addEventListener('click', function() {
-    // A4 @ 300 DPI: 2480 x 3508 px
+    var sizeSpec = getSizeSpec();
+    var qrSpec = getQrSpec();
+    var W = sizeSpec.widthPx;
+    var H = sizeSpec.heightPx;
     var canvas = document.createElement('canvas');
-    canvas.width = 2480;
-    canvas.height = 3508;
+    canvas.width = STATE.plateSpec.a4.widthPx;
+    canvas.height = STATE.plateSpec.a4.heightPx;
     var ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+    var x = Math.round((canvas.width - W) / 2);
+    var sizeLabel = sizeSpec.widthMm + '×' + sizeSpec.heightMm + 'mm';
     ctx.fillStyle = '#0f172a';
-    ctx.font = '700 44px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillText('隐号挪车 · MaskMove · A4 1:1 裁切打印图纸 (300 DPI · 90×55mm 双卡)', 180, 210);
+    ctx.font = '700 42px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(
+      '隐号挪车 · MaskMove · A4 1:1 裁切打印图纸 (300 DPI · ' +
+        sizeLabel +
+        ' · ' +
+        qrSpec.sizeMm +
+        'mm 码)',
+      180,
+      200,
+    );
     ctx.fillStyle = '#64748b';
-    ctx.font = '400 30px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillText('打印说明：请按 A4 100% 原比例无缩放打印，沿虚线框剪裁后过塑或放入前挡卡槽。', 180, 268);
+    ctx.font = '400 28px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillText('打印说明：请按 A4 100% 原比例无缩放打印，沿虚线与角标精准剪裁。', 180, 256);
 
-    var positions = [
-      { x: 180, y: 380, label: '✂️ 主卡（前挡风玻璃 · 90mm × 55mm）' },
-      { x: 180, y: 1220, label: '✂️ 备用卡（副驾 / 家中留存 · 90mm × 55mm）' }
+    var slots = [
+      {
+        y: 430,
+        kind: 'front',
+        label: '✂️ 正面主卡（前挡风玻璃 · ' + sizeLabel + ' · ' + qrSpec.name + '）',
+      },
+      {
+        y: 430 + H + 280,
+        kind: currentA4Layout === 'front_back' ? 'back' : 'front',
+        label:
+          currentA4Layout === 'front_back'
+            ? '✂️ 配套素面背卡（平时反插隐藏 · ' + sizeLabel + '）'
+            : '✂️ 正面备用卡（副驾 / 家中留存 · ' + sizeLabel + '）',
+      },
     ];
-    for (var i = 0; i < positions.length; i++) {
-      var p = positions[i];
+
+    for (var i = 0; i < slots.length; i++) {
+      var slot = slots[i];
       ctx.fillStyle = '#475569';
       ctx.font = '600 28px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-      ctx.fillText(p.label, p.x, p.y - 22);
-      ctx.save();
-      ctx.setLineDash([16, 12]);
-      ctx.strokeStyle = '#94a3b8';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(p.x - 24, p.y - 24, 1063 + 48, 650 + 48);
-      ctx.restore();
-      drawCardOnCanvas(ctx, p.x, p.y, 1063, 650, currentStyle);
+      ctx.fillText(slot.label, x, slot.y - 46);
+      if (slot.kind === 'back') {
+        drawBackCardOnCanvas(ctx, x, slot.y, currentSize, currentStyle, currentBackCaption, false);
+      } else {
+        drawFrontCardOnCanvas(ctx, x, slot.y, currentSize, currentStyle, currentQrSize, false);
+      }
+      drawCropMarks(ctx, x, slot.y, W, H);
     }
 
-    triggerCanvasDownload(canvas, '隐号挪车_MaskMove_A4双卡裁切版_' + currentStyle + '_300DPI.png');
+    triggerCanvasDownload(
+      canvas,
+      '隐号挪车_MaskMove_A4_' +
+        currentA4Layout +
+        '_' +
+        currentStyle +
+        '_' +
+        sizeSpec.fileSuffix +
+        '_300DPI.png',
+    );
   });
 
   document.getElementById('printA4Btn').addEventListener('click', function() {

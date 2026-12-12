@@ -1,4 +1,137 @@
+import { isAllowedGithubRepoUrl, toPublicEvolutionBoard } from '../feedback';
+import { escapeHtml } from '../security';
+import type {
+  EvolutionPlanStatus,
+  FeedbackCategory,
+  PublicEvolutionBoard,
+  PublicEvolutionPlanItem,
+} from '../types';
+
 const GITHUB_REPO_URL = 'https://github.com/litianc/parking-plate-miniapp';
+
+export interface EvolutionBootstrapPayload extends PublicEvolutionBoard {
+  ok: true;
+}
+
+const DISABLED_EVOLUTION_BOOTSTRAP: EvolutionBootstrapPayload = {
+  ok: true,
+  enabled: false,
+  pendingCount: 0,
+  lastTriagedAt: null,
+  formTicket: null,
+  items: [],
+};
+
+const INLINE_JSON_ESCAPE_MAP: Record<string, string> = {
+  '<': '\\u003c',
+  '>': '\\u003e',
+  '&': '\\u0026',
+  '\u2028': '\\u2028',
+  '\u2029': '\\u2029',
+};
+
+/**
+ * Serializes JSON for safe inline embedding inside `<script type="application/json">`,
+ * preventing `</script>` tag breakout and unsafe JS line terminators.
+ */
+export function serializeInlineJson(value: unknown): string {
+  const json = JSON.stringify(value) ?? 'null';
+  return json.replace(/[<>&\u2028\u2029]/g, (ch) => INLINE_JSON_ESCAPE_MAP[ch] ?? ch);
+}
+
+function sanitizeEvolutionBootstrap(input?: EvolutionBootstrapPayload): EvolutionBootstrapPayload {
+  if (!input) {
+    return DISABLED_EVOLUTION_BOOTSTRAP;
+  }
+  const safeBoard = toPublicEvolutionBoard(
+    {
+      lastTriagedAt: input.lastTriagedAt,
+      items: Array.isArray(input.items) ? input.items : [],
+    },
+    {
+      enabled: Boolean(input.enabled),
+      pendingCount:
+        typeof input.pendingCount === 'number' && Number.isFinite(input.pendingCount)
+          ? Math.max(0, Math.floor(input.pendingCount))
+          : 0,
+      formTicket: typeof input.formTicket === 'string' ? input.formTicket : null,
+    },
+  );
+  return {
+    ok: true,
+    ...safeBoard,
+  };
+}
+
+const STATUS_META_MAP: Record<EvolutionPlanStatus, { label: string; cls: string }> = {
+  planned: { label: '已立项', cls: 'evo-st-planned' },
+  in_progress: { label: '开发中', cls: 'evo-st-in_progress' },
+  shipped: { label: '已上线', cls: 'evo-st-shipped' },
+  declined: { label: '已归档', cls: 'evo-st-declined' },
+};
+
+const CATEGORY_META_MAP: Record<FeedbackCategory, string> = {
+  bug: '问题反馈',
+  ux: '体验优化',
+  feature: '功能建议',
+  copy: '文案纠错',
+};
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function formatBeijingDateTime(ms: number | null | undefined): string {
+  if (!ms || typeof ms !== 'number' || !Number.isFinite(ms)) {
+    return '暂无分拣记录';
+  }
+  const d = new Date(ms + 8 * 3600 * 1000);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} (CST)`;
+}
+
+function renderSafeRepoLinkMarkup(label: string, url: string | undefined): string {
+  if (!isAllowedGithubRepoUrl(url)) {
+    return `<span>${escapeHtml(label)}</span>`;
+  }
+  return `<a class="evo-card-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(label)} ↗</a>`;
+}
+
+function renderServerPlanCards(items: PublicEvolutionPlanItem[], maxCards: number): string {
+  const slice = items.slice(0, maxCards);
+  if (slice.length === 0) {
+    return '<div class="evo-empty">暂无已公开的进化计划，欢迎在右侧提交第一条建议；每晚 22:00 将自动分拣去重并创建 GitHub Issue。</div>';
+  }
+
+  return slice
+    .map((p) => {
+      const stMeta = STATUS_META_MAP[p.status] ?? STATUS_META_MAP.planned;
+      const catLabel = CATEGORY_META_MAP[p.category] ?? '建议';
+      const tierLabel = p.tier === 'auto' ? '轻量迭代' : '人工复核';
+      const tierCls = p.tier === 'auto' ? 'evo-tier-auto' : 'evo-tier-human';
+      const mergedCount =
+        typeof p.mergedCount === 'number' && Number.isFinite(p.mergedCount) ? p.mergedCount : 1;
+      const issueHtml = p.issueNumber ? renderSafeRepoLinkMarkup(`Issue #${p.issueNumber}`, p.issueUrl) : '';
+      const prHtml = p.prNumber ? renderSafeRepoLinkMarkup(`PR #${p.prNumber}`, p.prUrl) : '';
+      const tsText = formatBeijingDateTime(p.shippedAt ?? p.updatedAt ?? p.createdAt);
+
+      return `<article class="evo-card">
+        <div class="evo-card-badges">
+          <span class="evo-badge ${escapeHtml(stMeta.cls)}">${escapeHtml(stMeta.label)}</span>
+          <span class="evo-badge evo-cat">${escapeHtml(catLabel)}</span>
+          <span class="evo-badge ${tierCls}">${tierLabel}</span>
+        </div>
+        <h4 class="evo-card-title">${escapeHtml(p.publicTitle || '')}</h4>
+        <p class="evo-card-summary">${escapeHtml(p.publicSummary || '')}</p>
+        <div class="evo-card-meta">
+          <span>合并 ${escapeHtml(String(mergedCount))} 条反馈</span>
+          ${issueHtml}
+          ${prHtml}
+          <span>${escapeHtml(tsText)}</span>
+        </div>
+      </article>`;
+    })
+    .join('\n');
+}
 
 export const EVOLUTION_WIDGET_CSS = `
 .evo-summary{
@@ -18,7 +151,15 @@ export const EVOLUTION_WIDGET_CSS = `
   background:#fffbeb;border:1px solid #fcd34d;color:#92400e;
 }
 .evo-notice.show{display:block}
+.evo-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.evo-toolbar .evo-filters{margin-bottom:0}
 .evo-filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.evo-refresh-btn{
+  appearance:none;border:1px solid var(--ice-bd);background:#fff;color:var(--ocean-deep);
+  padding:7px 13px;border-radius:999px;font-size:12.5px;font-weight:700;cursor:pointer;
+}
+.evo-refresh-btn:hover{background:var(--ice)}
+.evo-refresh-btn:disabled{opacity:.6;cursor:wait}
 .evo-tab{
   appearance:none;border:1px solid var(--ice-bd);background:#fff;color:var(--slate);
   padding:7px 14px;border-radius:999px;font-size:13px;font-weight:600;cursor:pointer;
@@ -111,15 +252,49 @@ export const EVOLUTION_WIDGET_CSS = `
 }
 `;
 
-export function renderEvolutionBoardMarkup(options: { mode: 'landing' | 'page' }): string {
+export function renderEvolutionBoardMarkup(options: {
+  mode: 'landing' | 'page';
+  bootstrap?: EvolutionBootstrapPayload;
+}): string {
   const isPage = options.mode === 'page';
+  const hasBootstrap = Boolean(options.bootstrap);
+  const safeBootstrap = options.bootstrap ? sanitizeEvolutionBootstrap(options.bootstrap) : undefined;
+
+  let plannedCount = 0;
+  let inProgressCount = 0;
+  let shippedCount = 0;
+  if (safeBootstrap) {
+    for (const item of safeBootstrap.items) {
+      if (item.status === 'planned') plannedCount += 1;
+      else if (item.status === 'in_progress') inProgressCount += 1;
+      else if (item.status === 'shipped') shippedCount += 1;
+    }
+  }
+
+  const pendingText = safeBootstrap ? String(safeBootstrap.pendingCount) : '-';
+  const plannedText = safeBootstrap ? String(plannedCount) : '-';
+  const inProgressText = safeBootstrap ? String(inProgressCount) : '-';
+  const shippedText = safeBootstrap ? String(shippedCount) : '-';
+  const lastTriagedText = safeBootstrap
+    ? escapeHtml(formatBeijingDateTime(safeBootstrap.lastTriagedAt))
+    : '暂无分拣记录';
+  const noticeClass =
+    hasBootstrap && safeBootstrap && !safeBootstrap.enabled ? 'evo-notice show' : 'evo-notice';
+  const submitDisabledAttr = hasBootstrap && safeBootstrap && !safeBootstrap.enabled ? ' disabled' : '';
+  const initialCardsHtml = safeBootstrap
+    ? renderServerPlanCards(safeBootstrap.items, isPage ? 100 : 6)
+    : '<div class="evo-empty">正在加载已审核的公开进化记录…</div>';
+
   const filterTabsHtml = isPage
-    ? `<div class="evo-filters" id="evoFilterTabs" role="tablist" aria-label="进化状态筛选">
-      <button type="button" class="evo-tab active" data-status="all">全部</button>
-      <button type="button" class="evo-tab" data-status="planned">已立项</button>
-      <button type="button" class="evo-tab" data-status="in_progress">开发中</button>
-      <button type="button" class="evo-tab" data-status="shipped">已上线</button>
-      <button type="button" class="evo-tab" data-status="declined">已归档</button>
+    ? `<div class="evo-toolbar">
+      <div class="evo-filters" id="evoFilterTabs" role="tablist" aria-label="进化状态筛选">
+        <button type="button" class="evo-tab active" data-status="all">全部</button>
+        <button type="button" class="evo-tab" data-status="planned">已立项</button>
+        <button type="button" class="evo-tab" data-status="in_progress">开发中</button>
+        <button type="button" class="evo-tab" data-status="shipped">已上线</button>
+        <button type="button" class="evo-tab" data-status="declined">已归档</button>
+      </div>
+      <button type="button" class="evo-refresh-btn" id="evoRefreshBtn">↻ 刷新看板</button>
     </div>`
     : '';
 
@@ -132,28 +307,28 @@ export function renderEvolutionBoardMarkup(options: { mode: 'landing' | 'page' }
   return `
     <div class="evo-summary" id="evoSummaryStrip">
       <div class="evo-stat">
-        <div class="evo-stat-val" id="evoPendingCount">-</div>
+        <div class="evo-stat-val" id="evoPendingCount">${pendingText}</div>
         <div class="evo-stat-lbl">待今晚分拣</div>
       </div>
       <div class="evo-stat">
-        <div class="evo-stat-val" id="evoPlannedCount">-</div>
+        <div class="evo-stat-val" id="evoPlannedCount">${plannedText}</div>
         <div class="evo-stat-lbl">已立项</div>
       </div>
       <div class="evo-stat">
-        <div class="evo-stat-val" id="evoInProgressCount">-</div>
+        <div class="evo-stat-val" id="evoInProgressCount">${inProgressText}</div>
         <div class="evo-stat-lbl">开发中</div>
       </div>
       <div class="evo-stat">
-        <div class="evo-stat-val" id="evoShippedCount">-</div>
+        <div class="evo-stat-val" id="evoShippedCount">${shippedText}</div>
         <div class="evo-stat-lbl">已上线</div>
       </div>
       <div class="evo-stat">
-        <div class="evo-stat-val evo-stat-sm" id="evoLastTriagedAt">暂无分拣记录</div>
+        <div class="evo-stat-val evo-stat-sm" id="evoLastTriagedAt">${lastTriagedText}</div>
         <div class="evo-stat-lbl">上次自动分拣</div>
       </div>
     </div>
 
-    <div class="evo-notice" id="evoDisabledNotice" role="status">
+    <div class="${noticeClass}" id="evoDisabledNotice" role="status">
       当前环境尚未绑定独立反馈存储（<code>FEEDBACK_KV</code>），看板处于只读降级模式。您也可以前往
       <a href="${GITHUB_REPO_URL}/issues" target="_blank" rel="noopener">GitHub Issues ↗</a> 提交建议。
     </div>
@@ -163,7 +338,7 @@ export function renderEvolutionBoardMarkup(options: { mode: 'landing' | 'page' }
     <div class="evo-grid">
       <div>
         <div class="evo-cards" id="evoPlanList">
-          <div class="evo-empty">正在加载已审核的公开进化记录…</div>
+          ${initialCardsHtml}
         </div>
         ${moreLinkHtml}
       </div>
@@ -220,7 +395,7 @@ export function renderEvolutionBoardMarkup(options: { mode: 'landing' | 'page' }
             🔒 隐私提醒：<strong>请勿填写手机号、真实车牌或个人隐私</strong>。提交前需在页面停留至少 3 秒以防机器刷屏。
           </div>
 
-          <button type="submit" class="evo-submit-btn" id="evoSubmitBtn">
+          <button type="submit" class="evo-submit-btn" id="evoSubmitBtn"${submitDisabledAttr}>
             提交建议（进入今晚 22:00 分拣队列）
           </button>
           <div class="evo-form-status" id="evoFormStatus" aria-live="polite"></div>
@@ -263,6 +438,7 @@ export function renderEvolutionClientScript(options: { maxCards: number }): stri
   var elDisabled = document.getElementById('evoDisabledNotice');
   var elPlanList = document.getElementById('evoPlanList');
   var elFilterTabs = document.getElementById('evoFilterTabs');
+  var elRefreshBtn = document.getElementById('evoRefreshBtn');
   var elViewAll = document.getElementById('evoViewAllLink');
   var elForm = document.getElementById('evoFeedbackForm');
   var elSubmitBtn = document.getElementById('evoSubmitBtn');
@@ -280,6 +456,7 @@ export function renderEvolutionClientScript(options: { maxCards: number }): stri
     items: []
   };
   var activeFilter = 'all';
+  var hasHydrated = false;
 
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
   function fmtBjDateTime(ms) {
@@ -489,29 +666,68 @@ export function renderEvolutionClientScript(options: { maxCards: number }): stri
     }
   }
 
-  function fetchPublicBoard() {
-    fetch('/api/feedback/public', { headers: { accept: 'application/json' } })
-      .then(function(res) { return res.json(); })
-      .then(function(data) {
-        if (!data || !data.ok) {
-          boardState.enabled = false;
-          renderSummary();
-          renderCards();
-          return;
-        }
-        boardState.enabled = Boolean(data.enabled);
-        boardState.pendingCount = typeof data.pendingCount === 'number' ? data.pendingCount : 0;
-        boardState.lastTriagedAt = typeof data.lastTriagedAt === 'number' ? data.lastTriagedAt : null;
-        boardState.formTicket = typeof data.formTicket === 'string' ? data.formTicket : null;
-        boardState.items = Array.isArray(data.items) ? data.items : [];
-        renderSummary();
-        renderCards();
-      })
-      .catch(function() {
+  function setRefreshPending(loading) {
+    if (!elRefreshBtn) return;
+    elRefreshBtn.disabled = loading;
+    elRefreshBtn.textContent = loading ? '刷新中…' : '↻ 刷新看板';
+  }
+
+  function applyBoardPayload(data) {
+    if (!data || !data.ok) {
+      if (!hasHydrated) {
         boardState.enabled = false;
         renderSummary();
         renderCards();
+      }
+      return;
+    }
+    hasHydrated = true;
+    boardState.enabled = Boolean(data.enabled);
+    boardState.pendingCount = typeof data.pendingCount === 'number' ? data.pendingCount : 0;
+    boardState.lastTriagedAt = typeof data.lastTriagedAt === 'number' ? data.lastTriagedAt : null;
+    boardState.formTicket = typeof data.formTicket === 'string' ? data.formTicket : null;
+    boardState.items = Array.isArray(data.items) ? data.items : [];
+    renderSummary();
+    renderCards();
+  }
+
+  function readBootstrapPayload() {
+    var el = document.getElementById('evolution-bootstrap');
+    if (!el) return null;
+    try {
+      var raw = el.textContent || '';
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || parsed.ok !== true) return null;
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function fetchPublicBoard() {
+    setRefreshPending(true);
+    fetch('/api/feedback/public', { headers: { accept: 'application/json' } })
+      .then(function(res) { return res.json(); })
+      .then(function(data) {
+        applyBoardPayload(data);
+      })
+      .catch(function() {
+        if (!hasHydrated) {
+          boardState.enabled = false;
+          renderSummary();
+          renderCards();
+        }
+      })
+      .finally(function() {
+        setRefreshPending(false);
       });
+  }
+
+  if (elRefreshBtn) {
+    elRefreshBtn.addEventListener('click', function() {
+      fetchPublicBoard();
+    });
   }
 
   if (elFilterTabs) {
@@ -620,11 +836,19 @@ export function renderEvolutionClientScript(options: { maxCards: number }): stri
   }
 
   renderReceipts(loadLocalReceipts());
-  fetchPublicBoard();
+  var bootstrapped = readBootstrapPayload();
+  if (bootstrapped) {
+    applyBoardPayload(bootstrapped);
+  } else {
+    fetchPublicBoard();
+  }
 })();`;
 }
 
-export function renderEvolutionPage(): string {
+export function renderEvolutionPage(
+  bootstrap: EvolutionBootstrapPayload = DISABLED_EVOLUTION_BOOTSTRAP,
+): string {
+  const safeBootstrap = sanitizeEvolutionBootstrap(bootstrap);
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -782,7 +1006,7 @@ ${EVOLUTION_WIDGET_CSS}
       <h2>公开演进记录与实时反馈</h2>
       <p>支持按状态筛选全部历史计划；所有 GitHub 链接与摘要文本均经过严格白名单校验。</p>
     </div>
-    ${renderEvolutionBoardMarkup({ mode: 'page' })}
+    ${renderEvolutionBoardMarkup({ mode: 'page', bootstrap: safeBootstrap })}
   </div>
 </section>
 
@@ -797,6 +1021,7 @@ ${EVOLUTION_WIDGET_CSS}
   </div>
 </footer>
 
+<script type="application/json" id="evolution-bootstrap">${serializeInlineJson(safeBootstrap)}</script>
 <script>
 ${renderEvolutionClientScript({ maxCards: 100 })}
 </script>

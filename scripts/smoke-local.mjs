@@ -62,6 +62,14 @@ function assertNoSecrets(label, body, { allowPlateToken = false } = {}) {
   }
 }
 
+function extractEvolutionBootstrap(label, html) {
+  const match = /<script\s+type="application\/json"\s+id="evolution-bootstrap">([\s\S]*?)<\/script>/i.exec(
+    html,
+  );
+  assert(match && match[1], `${label}: missing #evolution-bootstrap JSON block`);
+  return JSON.parse(match[1]);
+}
+
 function stripJsonc(raw) {
   let noComments = '';
   let inString = false;
@@ -239,6 +247,11 @@ async function runHttpSmoke(baseUrl) {
   // 1. GET /
   const rootRes = await fetch(`${baseUrl}/`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   assert(rootRes.status === 200, `GET / expected 200, got ${rootRes.status}`);
+  const rootCache = rootRes.headers.get('cache-control') || '';
+  assert(
+    rootCache.includes('public') && rootCache.includes('max-age=300'),
+    `GET /: expected public max-age=300 Cache-Control, got "${rootCache}"`,
+  );
   const rootHtml = await rootRes.text();
   assert(rootHtml.includes('隐号挪车'), 'GET /: missing 隐号挪车');
   assert(rootHtml.includes('MaskMove'), 'GET /: missing MaskMove');
@@ -268,11 +281,16 @@ async function runHttpSmoke(baseUrl) {
   assert(rootCsp.includes("frame-ancestors 'none'"), 'GET /: missing frame-ancestors none in CSP');
   assertNoForbiddenBrand('GET /', rootHtml);
   assertNoSecrets('GET /', rootHtml);
-  checks.push('GET / -> 200 (MaskMove brand, strict security headers, zero leaks)');
+  checks.push('GET / -> 200 (MaskMove brand, public max-age=300 cache, strict security headers, zero leaks)');
 
   // 2. GET /demo, /demo/requester, /demo/owner
   const demoRes = await fetch(`${baseUrl}/demo`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   assert(demoRes.status === 200, `GET /demo expected 200, got ${demoRes.status}`);
+  const demoCache = demoRes.headers.get('cache-control') || '';
+  assert(
+    demoCache.includes('public') && demoCache.includes('max-age=300'),
+    `GET /demo: expected public max-age=300 Cache-Control, got "${demoCache}"`,
+  );
   const demoHtml = await demoRes.text();
   assert(demoHtml.includes('MaskMove'), 'GET /demo: missing MaskMove');
   assertNoForbiddenBrand('GET /demo', demoHtml);
@@ -282,6 +300,11 @@ async function runHttpSmoke(baseUrl) {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   assert(demoReqRes.status === 200, `GET /demo/requester expected 200, got ${demoReqRes.status}`);
+  const demoReqCache = demoReqRes.headers.get('cache-control') || '';
+  assert(
+    demoReqCache.includes('public') && demoReqCache.includes('max-age=300'),
+    `GET /demo/requester: expected public max-age=300 Cache-Control, got "${demoReqCache}"`,
+  );
   assert(
     demoReqRes.headers.get('x-frame-options') === 'SAMEORIGIN',
     'GET /demo/requester: expected SAMEORIGIN',
@@ -298,6 +321,11 @@ async function runHttpSmoke(baseUrl) {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   assert(demoOwnerRes.status === 200, `GET /demo/owner expected 200, got ${demoOwnerRes.status}`);
+  const demoOwnerCache = demoOwnerRes.headers.get('cache-control') || '';
+  assert(
+    demoOwnerCache.includes('public') && demoOwnerCache.includes('max-age=300'),
+    `GET /demo/owner: expected public max-age=300 Cache-Control, got "${demoOwnerCache}"`,
+  );
   assert(
     demoOwnerRes.headers.get('x-frame-options') === 'SAMEORIGIN',
     'GET /demo/owner: expected SAMEORIGIN',
@@ -309,7 +337,9 @@ async function runHttpSmoke(baseUrl) {
   const demoOwnerHtml = await demoOwnerRes.text();
   assertNoForbiddenBrand('GET /demo/owner', demoOwnerHtml);
   assertNoSecrets('GET /demo/owner', demoOwnerHtml);
-  checks.push('GET /demo, /demo/requester, /demo/owner -> 200 (SAMEORIGIN frames, zero leaks)');
+  checks.push(
+    'GET /demo, /demo/requester, /demo/owner -> 200 (public max-age=300, SAMEORIGIN frames, zero leaks)',
+  );
 
   // 3. GET /c/invalid-smoke-token -> 404 minimal featureless
   const invalidScanRes = await fetch(`${baseUrl}/c/invalid-smoke-token`, {
@@ -366,11 +396,16 @@ async function runHttpSmoke(baseUrl) {
     'POST /api/admin/login + GET /admin -> 200 (local KV bootstrapped, masked contact 139****1234)',
   );
 
-  // 6. GET /c/<smokeToken> -> 200, < 25 KB, zero http(s)://, strict CSP
+  // 6. GET /c/<smokeToken> -> 200, < 25 KB, zero http(s)://, strict CSP & no-store
   const scanRes = await fetch(`${baseUrl}/c/${SMOKE_PLATE_TOKEN}`, {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   assert(scanRes.status === 200, `GET /c/<smokeToken> expected 200, got ${scanRes.status}`);
+  const scanCache = scanRes.headers.get('cache-control') || '';
+  assert(
+    scanCache.includes('no-store'),
+    `GET /c/<smokeToken>: expected no-store Cache-Control, got "${scanCache}"`,
+  );
   const scanHtml = await scanRes.text();
   const scanBytes = Buffer.byteLength(scanHtml, 'utf8');
   assert(
@@ -419,9 +454,11 @@ async function runHttpSmoke(baseUrl) {
   await nonJsonRes.body?.cancel();
   checks.push('POST /api/notify -> 403 CSRF_BLOCKED (cross-origin) & 415 (text/plain)');
 
-  // 8. GET /evolution -> 200 (MaskMove brand, strict security headers, zero leaks)
+  // 8. GET /evolution -> 200 (no-store, SSR #evolution-bootstrap, MaskMove brand, strict security headers, zero leaks)
   const evoPageRes = await fetch(`${baseUrl}/evolution`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   assert(evoPageRes.status === 200, `GET /evolution expected 200, got ${evoPageRes.status}`);
+  const evoCache = evoPageRes.headers.get('cache-control') || '';
+  assert(evoCache.includes('no-store'), `GET /evolution: expected no-store Cache-Control, got "${evoCache}"`);
   const evoHtml = await evoPageRes.text();
   assert(evoHtml.includes('隐号挪车'), 'GET /evolution: missing 隐号挪车');
   assert(evoHtml.includes('MaskMove'), 'GET /evolution: missing MaskMove');
@@ -433,9 +470,21 @@ async function runHttpSmoke(baseUrl) {
     (evoPageRes.headers.get('content-security-policy') || '').includes("connect-src 'self'"),
     'GET /evolution: missing connect-src self in CSP',
   );
+  const evoBootstrap = extractEvolutionBootstrap('GET /evolution (initial)', evoHtml);
+  assert(
+    evoBootstrap.ok === true && evoBootstrap.enabled === true,
+    'GET /evolution (initial): expected ok=true and enabled=true in #evolution-bootstrap',
+  );
+  assert(
+    typeof evoBootstrap.formTicket === 'string' && evoBootstrap.formTicket.length > 10,
+    'GET /evolution (initial): missing valid formTicket in #evolution-bootstrap',
+  );
+  assert(Array.isArray(evoBootstrap.items), 'GET /evolution (initial): expected items array');
   assertNoForbiddenBrand('GET /evolution', evoHtml);
   assertNoSecrets('GET /evolution', evoHtml);
-  checks.push('GET /evolution -> 200 (MaskMove brand, strict CSP, zero leaks)');
+  checks.push(
+    'GET /evolution -> 200 (no-store, SSR #evolution-bootstrap + formTicket, strict CSP, zero leaks)',
+  );
 
   // 9. Public feedback flow on isolated FEEDBACK_KV
   const ticketStart = Date.now();
@@ -594,8 +643,51 @@ async function runHttpSmoke(baseUrl) {
     !pubAfterText.includes(rawUnreviewedTitle),
     'GET /api/feedback/public MUST NOT expose raw unreviewed title after sync',
   );
+
+  // Verify 1st HTTP response of GET /evolution already embeds synced plan + fresh formTicket (no 2nd fetch needed)
+  const evoAfterRes = await fetch(`${baseUrl}/evolution`, {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(evoAfterRes.status === 200, `GET /evolution (after sync) expected 200, got ${evoAfterRes.status}`);
+  const evoAfterCache = evoAfterRes.headers.get('cache-control') || '';
+  assert(
+    evoAfterCache.includes('no-store'),
+    `GET /evolution (after sync): expected no-store Cache-Control, got "${evoAfterCache}"`,
+  );
+  const evoAfterHtml = await evoAfterRes.text();
+  const evoAfterBootstrap = extractEvolutionBootstrap('GET /evolution (after sync)', evoAfterHtml);
+  assert(
+    evoAfterBootstrap.ok === true &&
+      evoAfterBootstrap.enabled === true &&
+      evoAfterBootstrap.pendingCount === 0,
+    'GET /evolution (after sync): expected ok=true, enabled=true, pendingCount=0 in #evolution-bootstrap',
+  );
+  assert(
+    typeof evoAfterBootstrap.formTicket === 'string' && evoAfterBootstrap.formTicket.length > 10,
+    'GET /evolution (after sync): missing fresh formTicket in #evolution-bootstrap',
+  );
+  assert(
+    Array.isArray(evoAfterBootstrap.items) &&
+      evoAfterBootstrap.items.some(
+        (item) => item && item.id === 'plan_smoke_1' && item.publicTitle === syncedPlanTitle,
+      ),
+    'GET /evolution (after sync): missing synced plan_smoke_1 in #evolution-bootstrap',
+  );
+  assert(
+    evoAfterHtml.includes(syncedPlanTitle),
+    'GET /evolution (after sync): SSR HTML missing synced structured plan item',
+  );
+  assert(
+    !evoAfterHtml.includes(rawUnreviewedTitle),
+    'GET /evolution (after sync): MUST NOT expose raw unreviewed title',
+  );
+  assert(
+    !evoAfterHtml.includes('正在加载已审核的公开进化记录'),
+    'GET /evolution (after sync): SSR HTML must not render stale loading placeholder',
+  );
+
   checks.push(
-    'GET /api/evolution/pending + POST /api/evolution/sync -> 401/200 (synced plan visible, raw text stays hidden)',
+    'GET /api/evolution/pending + POST /api/evolution/sync + GET /evolution SSR -> 401/200 (1-RTT bootstrap verified, raw text hidden)',
   );
 
   return { checks, scanBytes };

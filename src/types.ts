@@ -1,6 +1,8 @@
 export interface Env {
   MOVE_CAR_KV: KVNamespace;
+  FEEDBACK_KV?: KVNamespace;
   ADMIN_PASSWORD?: string;
+  EVOLUTION_API_TOKEN?: string;
   PUBLIC_BASE_URL?: string;
   DEFAULT_PLATE_TOKEN?: string;
   FEISHU_WEBHOOK_URL?: string;
@@ -163,3 +165,77 @@ export const OWNER_MODE_META: Record<OwnerMode, { label: string; badge: string; 
     hint: '如遇紧急挡路或安全问题，仍可发送通知',
   },
 };
+
+export type FeedbackCategory = 'bug' | 'ux' | 'feature' | 'copy';
+
+export type FeedbackPageContext = 'landing' | 'demo' | 'scan_flow' | 'plate' | 'other';
+
+export type FeedbackSubmissionStatus = 'new' | 'triaged' | 'duplicate' | 'rejected';
+
+export type EvolutionPlanStatus = 'planned' | 'in_progress' | 'shipped' | 'declined';
+
+export type EvolutionRiskTier = 'auto' | 'human-review';
+
+export const FEEDBACK_CATEGORIES: readonly FeedbackCategory[] = ['bug', 'ux', 'feature', 'copy'];
+
+export const FEEDBACK_PAGE_CONTEXTS: readonly FeedbackPageContext[] = [
+  'landing',
+  'demo',
+  'scan_flow',
+  'plate',
+  'other',
+];
+
+export const EVOLUTION_PLAN_STATUSES: readonly EvolutionPlanStatus[] = [
+  'planned',
+  'in_progress',
+  'shipped',
+  'declined',
+];
+
+export const EVOLUTION_RISK_TIERS: readonly EvolutionRiskTier[] = ['auto', 'human-review'];
+
+export interface FeedbackSubmission {
+  id: string;
+  category: FeedbackCategory;
+  pageContext: FeedbackPageContext;
+  title: string;
+  detail: string;
+  nickname?: string;
+  deviceHash: string;
+  status: FeedbackSubmissionStatus;
+  planId?: string;
+  triageReason?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PublicEvolutionPlanItem {
+  id: string;
+  category: FeedbackCategory;
+  publicTitle: string;
+  publicSummary: string;
+  status: EvolutionPlanStatus;
+  tier: EvolutionRiskTier;
+  mergedCount: number;
+  issueNumber?: number;
+  issueUrl?: string;
+  prNumber?: number;
+  prUrl?: string;
+  createdAt: number;
+  updatedAt: number;
+  shippedAt?: number;
+}
+
+export interface StoredEvolutionBoard {
+  lastTriagedAt: number | null;
+  items: PublicEvolutionPlanItem[];
+}
+
+export interface PublicEvolutionBoard {
+  enabled: boolean;
+  pendingCount: number;
+  lastTriagedAt: number | null;
+  formTicket: string | null;
+  items: PublicEvolutionPlanItem[];
+}

@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SMOKE_ADMIN_PASSWORD = 'smoke-only-admin-password-2026';
+const SMOKE_EVOLUTION_TOKEN = 'smoke-only-evolution-token-2026';
 const SMOKE_PLATE_TOKEN = 'mm_smoke_isolated_plate_token_2026';
 const SMOKE_FALLBACK_CONTACT = '13900001234';
 const SMOKE_MASKED_CONTACT = '139****1234';
@@ -54,10 +55,100 @@ function assertNoForbiddenBrand(label, html) {
 
 function assertNoSecrets(label, body, { allowPlateToken = false } = {}) {
   assert(!body.includes(SMOKE_ADMIN_PASSWORD), `${label}: leaked SMOKE_ADMIN_PASSWORD`);
+  assert(!body.includes(SMOKE_EVOLUTION_TOKEN), `${label}: leaked SMOKE_EVOLUTION_TOKEN`);
   assert(!body.includes(SMOKE_FALLBACK_CONTACT), `${label}: leaked raw SMOKE_FALLBACK_CONTACT`);
   if (!allowPlateToken) {
     assert(!body.includes(SMOKE_PLATE_TOKEN), `${label}: leaked SMOKE_PLATE_TOKEN`);
   }
+}
+
+function stripJsonc(raw) {
+  let noComments = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inString) {
+      noComments += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      noComments += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') {
+        i += 1;
+      }
+      noComments += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) {
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    noComments += ch;
+  }
+
+  let cleaned = '';
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < noComments.length; i += 1) {
+    const ch = noComments[i];
+    if (inString) {
+      cleaned += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j])) {
+        j += 1;
+      }
+      if (noComments[j] === '}' || noComments[j] === ']') {
+        continue;
+      }
+    }
+    cleaned += ch;
+  }
+  return cleaned;
+}
+
+function buildSmokeWranglerConfig(repoRoot) {
+  const raw = readFileSync(join(repoRoot, 'wrangler.jsonc'), 'utf8');
+  const parsed = JSON.parse(stripJsonc(raw));
+  delete parsed.$schema;
+  delete parsed.routes;
+  parsed.main = join(repoRoot, 'src', 'index.ts');
+  parsed.kv_namespaces = [
+    { binding: 'MOVE_CAR_KV', id: 'local-smoke-move-car-kv' },
+    { binding: 'FEEDBACK_KV', id: 'local-smoke-feedback-kv' },
+  ];
+  return JSON.stringify(parsed, null, 2);
 }
 
 async function getTwoFreePorts() {
@@ -328,6 +419,185 @@ async function runHttpSmoke(baseUrl) {
   await nonJsonRes.body?.cancel();
   checks.push('POST /api/notify -> 403 CSRF_BLOCKED (cross-origin) & 415 (text/plain)');
 
+  // 8. GET /evolution -> 200 (MaskMove brand, strict security headers, zero leaks)
+  const evoPageRes = await fetch(`${baseUrl}/evolution`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  assert(evoPageRes.status === 200, `GET /evolution expected 200, got ${evoPageRes.status}`);
+  const evoHtml = await evoPageRes.text();
+  assert(evoHtml.includes('隐号挪车'), 'GET /evolution: missing 隐号挪车');
+  assert(evoHtml.includes('MaskMove'), 'GET /evolution: missing MaskMove');
+  assert(
+    evoPageRes.headers.get('x-frame-options') === 'DENY',
+    'GET /evolution: missing X-Frame-Options=DENY',
+  );
+  assert(
+    (evoPageRes.headers.get('content-security-policy') || '').includes("connect-src 'self'"),
+    'GET /evolution: missing connect-src self in CSP',
+  );
+  assertNoForbiddenBrand('GET /evolution', evoHtml);
+  assertNoSecrets('GET /evolution', evoHtml);
+  checks.push('GET /evolution -> 200 (MaskMove brand, strict CSP, zero leaks)');
+
+  // 9. Public feedback flow on isolated FEEDBACK_KV
+  const ticketStart = Date.now();
+  const pubBeforeRes = await fetch(`${baseUrl}/api/feedback/public`, {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(pubBeforeRes.status === 200, `GET /api/feedback/public expected 200, got ${pubBeforeRes.status}`);
+  const pubBefore = await pubBeforeRes.json();
+  assert(
+    pubBefore.ok === true && pubBefore.enabled === true,
+    'GET /api/feedback/public expected enabled=true',
+  );
+  assert(
+    typeof pubBefore.formTicket === 'string' && pubBefore.formTicket.length > 10,
+    'GET /api/feedback/public missing formTicket',
+  );
+
+  const fbCsrfRes = await fetch(`${baseUrl}/api/feedback`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: 'https://evil.example',
+    },
+    body: JSON.stringify({
+      category: 'ux',
+      title: 'Cross origin blocked',
+      detail: 'Cross origin feedback must be rejected immediately.',
+    }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(fbCsrfRes.status === 403, `POST /api/feedback cross-origin expected 403, got ${fbCsrfRes.status}`);
+  await fbCsrfRes.body?.cancel();
+
+  const fbFastRes = await fetch(`${baseUrl}/api/feedback`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: baseUrl,
+    },
+    body: JSON.stringify({
+      category: 'ux',
+      pageContext: 'landing',
+      title: 'Too fast check',
+      detail: 'Submitting right away should trigger 425 dwell check.',
+      formTicket: pubBefore.formTicket,
+    }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(fbFastRes.status === 425, `POST /api/feedback <3s expected 425, got ${fbFastRes.status}`);
+  await fbFastRes.body?.cancel();
+
+  const waitMoreMs = Math.max(0, 3150 - (Date.now() - ticketStart));
+  if (waitMoreMs > 0) {
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, waitMoreMs));
+  }
+
+  const rawUnreviewedTitle = 'Smoke Raw Title Never Public';
+  const fbOkRes = await fetch(`${baseUrl}/api/feedback`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: baseUrl,
+    },
+    body: JSON.stringify({
+      category: 'ux',
+      pageContext: 'landing',
+      title: rawUnreviewedTitle,
+      detail: 'Smoke unreviewed feedback detail should stay private until triaged.',
+      formTicket: pubBefore.formTicket,
+    }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(fbOkRes.status === 200, `POST /api/feedback after >=3s expected 200, got ${fbOkRes.status}`);
+  const fbOkJson = await fbOkRes.json();
+  assert(
+    fbOkJson.ok === true && typeof fbOkJson.feedbackId === 'string' && fbOkJson.feedbackId.startsWith('fb_'),
+    'POST /api/feedback expected valid fb_ feedbackId',
+  );
+
+  const pubQueuedText = await (
+    await fetch(`${baseUrl}/api/feedback/public`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+  ).text();
+  assert(
+    !pubQueuedText.includes(rawUnreviewedTitle),
+    'GET /api/feedback/public MUST NOT expose unreviewed feedback title',
+  );
+  checks.push(
+    `POST /api/feedback -> 403 CSRF, 425 (<3s dwell), 200 (${fbOkJson.feedbackId} queued privately)`,
+  );
+
+  // 10. Evolution pending + sync API on real workerd + FEEDBACK_KV
+  const pendingUnauthRes = await fetch(`${baseUrl}/api/evolution/pending`, {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    pendingUnauthRes.status === 401,
+    `GET /api/evolution/pending unauth expected 401, got ${pendingUnauthRes.status}`,
+  );
+  await pendingUnauthRes.body?.cancel();
+
+  const pendingAuthRes = await fetch(`${baseUrl}/api/evolution/pending`, {
+    headers: { authorization: `Bearer ${SMOKE_EVOLUTION_TOKEN}` },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    pendingAuthRes.status === 200,
+    `GET /api/evolution/pending Bearer expected 200, got ${pendingAuthRes.status}`,
+  );
+  const pendingAuthJson = await pendingAuthRes.json();
+  assert(
+    Array.isArray(pendingAuthJson.pending) &&
+      pendingAuthJson.pending.some((item) => item && item.id === fbOkJson.feedbackId),
+    'GET /api/evolution/pending missing newly submitted feedbackId',
+  );
+
+  const syncedPlanTitle = 'Smoke Audited Plan Item';
+  const syncRes = await fetch(`${baseUrl}/api/evolution/sync`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${SMOKE_EVOLUTION_TOKEN}`,
+    },
+    body: JSON.stringify({
+      updates: [{ feedbackId: fbOkJson.feedbackId, status: 'triaged', planId: 'plan_smoke_1' }],
+      upsertPlans: [
+        {
+          id: 'plan_smoke_1',
+          category: 'ux',
+          publicTitle: syncedPlanTitle,
+          publicSummary: 'Verified structured evolution item on local workerd runtime',
+          status: 'planned',
+          tier: 'auto',
+          mergedCount: 1,
+          issueNumber: 1,
+          issueUrl: 'https://github.com/litianc/parking-plate-miniapp/issues/1',
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(syncRes.status === 200, `POST /api/evolution/sync expected 200, got ${syncRes.status}`);
+  const syncJson = await syncRes.json();
+  assert(
+    syncJson.ok === true && syncJson.pendingCount === 0,
+    'POST /api/evolution/sync expected pendingCount=0',
+  );
+
+  const pubAfterText = await (
+    await fetch(`${baseUrl}/api/feedback/public`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+  ).text();
+  assert(
+    pubAfterText.includes(syncedPlanTitle),
+    'GET /api/feedback/public missing synced structured plan item',
+  );
+  assert(
+    !pubAfterText.includes(rawUnreviewedTitle),
+    'GET /api/feedback/public MUST NOT expose raw unreviewed title after sync',
+  );
+  checks.push(
+    'GET /api/evolution/pending + POST /api/evolution/sync -> 401/200 (synced plan visible, raw text stays hidden)',
+  );
+
   return { checks, scanBytes };
 }
 
@@ -340,6 +610,7 @@ async function main() {
   const tmpDir = mkdtempSync(join(tmpdir(), 'maskmove-smoke-'));
   const persistDir = join(tmpDir, 'persist');
   const smokeEnvPath = join(tmpDir, 'smoke.env');
+  const smokeConfigPath = join(tmpDir, 'wrangler.smoke.json');
 
   let child = null;
   let childState = null;
@@ -348,8 +619,11 @@ async function main() {
     const [port, inspectorPort] = await getTwoFreePorts();
     const baseUrl = `http://127.0.0.1:${port}`;
 
+    writeFileSync(smokeConfigPath, buildSmokeWranglerConfig(repoRoot), { encoding: 'utf8', mode: 0o600 });
+
     const smokeEnvContent = [
       `ADMIN_PASSWORD=${SMOKE_ADMIN_PASSWORD}`,
+      `EVOLUTION_API_TOKEN=${SMOKE_EVOLUTION_TOKEN}`,
       `PUBLIC_BASE_URL=${baseUrl}`,
       `DEFAULT_PLATE_TOKEN=${SMOKE_PLATE_TOKEN}`,
       `FALLBACK_OWNER_CONTACT=${SMOKE_FALLBACK_CONTACT}`,
@@ -367,6 +641,8 @@ async function main() {
       wranglerBin,
       'dev',
       '--local',
+      '--config',
+      smokeConfigPath,
       '--ip',
       '127.0.0.1',
       '--port',

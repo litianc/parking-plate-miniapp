@@ -67,11 +67,18 @@ export class MemoryKV {
   }
 }
 
-export function createTestEnv(overrides: Partial<Env> = {}): { env: Env; kv: MemoryKV } {
+export function createTestEnv(overrides: Partial<Env> = {}): {
+  env: Env;
+  kv: MemoryKV;
+  feedbackKv: MemoryKV;
+} {
   const kv = new MemoryKV();
+  const feedbackKv = new MemoryKV();
   const env: Env = {
     MOVE_CAR_KV: kv as unknown as KVNamespace,
+    FEEDBACK_KV: feedbackKv as unknown as KVNamespace,
     ADMIN_PASSWORD: 'test-super-secret-admin-pwd',
+    EVOLUTION_API_TOKEN: 'test-evolution-bearer-token-2026',
     PUBLIC_BASE_URL: 'https://car.litianc.cn',
     DEFAULT_PLATE_TOKEN: 'i8_beijing_secret_plate_token_2026',
     FEISHU_WEBHOOK_URL: 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-123',
@@ -80,7 +87,7 @@ export function createTestEnv(overrides: Partial<Env> = {}): { env: Env; kv: Mem
     PUSHPLUS_TOPIC: 'family_i8_group',
     ...overrides,
   };
-  return { env, kv };
+  return { env, kv, feedbackKv };
 }
 
 export function createExecutionContext(): ExecutionContext {

@@ -1,3 +1,14 @@
+import {
+  applyEvolutionSync,
+  checkFeedbackRateLimit,
+  getPendingFeedbackIds,
+  getPublicEvolutionBoardPayload,
+  listPendingEvolutionData,
+  saveFeedbackSubmission,
+  validateEvolutionSyncPayload,
+  validateFeedbackSubmissionInput,
+  verifyFeedbackFormTicket,
+} from './feedback';
 import { buildGeoPoint } from './geo';
 import { dispatchNotifications } from './notify';
 import { renderQrSvg } from './qrcode';
@@ -49,6 +60,7 @@ import {
   type ScenarioCode,
 } from './types';
 import { renderAdminDashboardPage, renderAdminLoginPage } from './views/admin';
+import { renderEvolutionPage } from './views/evolution';
 import { renderDemoOwnerPage, renderDemoRequesterPage, renderLandingPage } from './views/landing';
 import { renderOwnerConfirmPage } from './views/owner';
 import { renderMinimal404Html, renderRequesterPage } from './views/requester';
@@ -176,6 +188,32 @@ function clampInt(val: unknown, min: number, max: number, fallback: number): num
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+async function authorizeEvolutionRequest(
+  request: Request,
+  env: Env,
+): Promise<'unconfigured' | 'bearer' | 'cookie' | 'unauthorized'> {
+  const evoToken = env.EVOLUTION_API_TOKEN?.trim();
+  const adminPwd = env.ADMIN_PASSWORD?.trim();
+  if (!evoToken && !adminPwd) {
+    return 'unconfigured';
+  }
+
+  const authHeader = request.headers.get('authorization');
+  if (authHeader) {
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    const candidate = match?.[1]?.trim();
+    if (evoToken && candidate && (await constantTimeEqualStrings(candidate, evoToken))) {
+      return 'bearer';
+    }
+    return 'unauthorized';
+  }
+
+  if (await isAdminAuthorized(request, env)) {
+    return 'cookie';
+  }
+  return 'unauthorized';
+}
+
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     try {
@@ -234,6 +272,212 @@ export default {
         return htmlResponse(request.url, renderDemoOwnerPage(url.searchParams), 200, {
           'content-security-policy': STRICT_DEMO_FRAME_CSP,
           'x-frame-options': 'SAMEORIGIN',
+        });
+      }
+
+      // 1a. Public Evolution Board & User Feedback (physically isolated from MOVE_CAR_KV)
+      if (method === 'GET' && pathname === '/evolution') {
+        return htmlResponse(request.url, renderEvolutionPage());
+      }
+
+      if (method === 'GET' && pathname === '/api/feedback/public') {
+        if (!env.FEEDBACK_KV) {
+          return jsonResponse(request.url, {
+            ok: true,
+            enabled: false,
+            pendingCount: 0,
+            lastTriagedAt: null,
+            formTicket: null,
+            items: [],
+          });
+        }
+        const board = await getPublicEvolutionBoardPayload(env.FEEDBACK_KV);
+        return jsonResponse(request.url, {
+          ok: true,
+          ...board,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/feedback') {
+        if (!env.FEEDBACK_KV) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'FEEDBACK_DISABLED', message: '公开反馈看板暂未启用，欢迎前往 GitHub 提交' },
+            503,
+          );
+        }
+
+        const parsed = await readBoundedJsonBody<Record<string, unknown>>(request);
+        if (!parsed.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: parsed.code, message: parsed.message },
+            parsed.status,
+          );
+        }
+
+        const body = parsed.data;
+        const honeypot = typeof body.website === 'string' ? body.website.trim() : '';
+        if (honeypot.length > 0) {
+          const pendingIds = await getPendingFeedbackIds(env.FEEDBACK_KV);
+          return jsonResponse(request.url, {
+            ok: true,
+            feedbackId: 'fb_received',
+            pendingCount: pendingIds.length,
+          });
+        }
+
+        const now = Date.now();
+        const ticketCheck = await verifyFeedbackFormTicket(env.FEEDBACK_KV, body.formTicket, now);
+        if (!ticketCheck.ok) {
+          if (ticketCheck.reason === 'too_fast') {
+            return jsonResponse(
+              request.url,
+              {
+                ok: false,
+                code: 'FORM_TOO_FAST',
+                waitSeconds: ticketCheck.waitSeconds,
+                message: `提交过快，请至少停留 3 秒后再提交（还需 ${ticketCheck.waitSeconds} 秒）`,
+              },
+              425,
+              { 'retry-after': String(ticketCheck.waitSeconds) },
+            );
+          }
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'INVALID_FORM_TICKET',
+              message: '表单安全票据无效或已过期，请刷新页面后重试',
+            },
+            400,
+          );
+        }
+
+        const deviceHash = await computeDeviceHash(request);
+        const rateCheck = await checkFeedbackRateLimit(env.FEEDBACK_KV, deviceHash, now);
+        if (!rateCheck.allowed) {
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: rateCheck.code,
+              ...(rateCheck.retryAfter ? { retryAfter: rateCheck.retryAfter } : {}),
+              message: rateCheck.message,
+            },
+            rateCheck.status,
+            rateCheck.retryAfter ? { 'retry-after': String(rateCheck.retryAfter) } : {},
+          );
+        }
+
+        const validated = validateFeedbackSubmissionInput(body);
+        if (!validated.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'INVALID_FEEDBACK', message: validated.message },
+            400,
+          );
+        }
+
+        const { submission, pendingCount } = await saveFeedbackSubmission(
+          env.FEEDBACK_KV,
+          validated.data,
+          deviceHash,
+          rateCheck.state,
+          now,
+        );
+        return jsonResponse(request.url, {
+          ok: true,
+          feedbackId: submission.id,
+          pendingCount,
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/evolution/pending') {
+        if (!env.FEEDBACK_KV) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'FEEDBACK_DISABLED', message: '服务端尚未绑定 FEEDBACK_KV' },
+            503,
+          );
+        }
+        const evoAuth = await authorizeEvolutionRequest(request, env);
+        if (evoAuth === 'unconfigured') {
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'EVOLUTION_AUTH_UNCONFIGURED',
+              message: '服务端尚未配置 EVOLUTION_API_TOKEN 或 ADMIN_PASSWORD',
+            },
+            503,
+          );
+        }
+        if (evoAuth === 'unauthorized') {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'UNAUTHORIZED', message: '未授权访问进化同步接口' },
+            401,
+          );
+        }
+        const data = await listPendingEvolutionData(env.FEEDBACK_KV);
+        return jsonResponse(request.url, {
+          ok: true,
+          ...data,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/evolution/sync') {
+        if (!env.FEEDBACK_KV) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'FEEDBACK_DISABLED', message: '服务端尚未绑定 FEEDBACK_KV' },
+            503,
+          );
+        }
+        const evoAuth = await authorizeEvolutionRequest(request, env);
+        if (evoAuth === 'unconfigured') {
+          return jsonResponse(
+            request.url,
+            {
+              ok: false,
+              code: 'EVOLUTION_AUTH_UNCONFIGURED',
+              message: '服务端尚未配置 EVOLUTION_API_TOKEN 或 ADMIN_PASSWORD',
+            },
+            503,
+          );
+        }
+        if (evoAuth === 'unauthorized') {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'UNAUTHORIZED', message: '未授权访问进化同步接口' },
+            401,
+          );
+        }
+
+        const parsed = await readBoundedJsonBody<Record<string, unknown>>(request);
+        if (!parsed.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: parsed.code, message: parsed.message },
+            parsed.status,
+          );
+        }
+
+        const now = Date.now();
+        const validated = validateEvolutionSyncPayload(parsed.data, now);
+        if (!validated.ok) {
+          return jsonResponse(
+            request.url,
+            { ok: false, code: 'INVALID_SYNC_PAYLOAD', message: validated.message },
+            400,
+          );
+        }
+
+        const synced = await applyEvolutionSync(env.FEEDBACK_KV, validated.data, now);
+        return jsonResponse(request.url, {
+          ok: true,
+          ...synced,
         });
       }
 

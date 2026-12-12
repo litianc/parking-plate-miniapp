@@ -31,3 +31,7 @@ GENERIC_WEBHOOK_URL=
 # 5. 可选：电话叫醒后超时无反馈的应急兜底联系电话（仅存 Cloudflare Secret，绝不入 KV 或前端源码）
 # 仅在扫码方已发起二次加急叫醒且满设定等待时长（默认 60 秒）车主仍未接单时，按开关解锁给本次扫码方
 FALLBACK_OWNER_CONTACT=
+
+# 6. 可选：每晚反馈分拣与进化看板同步最小权限 Bearer Token（仅可访问 /api/evolution/*，对 /api/admin/* 无效）
+# 线上请通过 `npx wrangler secret put EVOLUTION_API_TOKEN` 写入高强度随机串，严禁写入明文密钥到仓库
+# EVOLUTION_API_TOKEN=change_me_to_a_random_evolution_token

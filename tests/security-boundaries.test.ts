@@ -558,7 +558,7 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
     }
   });
 
-  it('8. 公开落地页与 Demo 沙盒零 KV 访问契约：/, /demo, /demo/requester, /demo/owner 对 MOVE_CAR_KV 保持零读写', async () => {
+  it('8. 公开落地页、Demo 沙盒与进化看板零 KV 访问契约：/, /demo*, /evolution, /api/feedback/public 对 MOVE_CAR_KV 保持零读写', async () => {
     const { env, kv } = createTestEnv();
     const ctx = createExecutionContext();
 
@@ -567,6 +567,8 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       'https://car.litianc.cn/demo',
       'https://car.litianc.cn/demo/requester',
       'https://car.litianc.cn/demo/owner?scenario=blocked&hasLoc=1',
+      'https://car.litianc.cn/evolution',
+      'https://car.litianc.cn/api/feedback/public',
     ];
 
     for (const url of publicRoutes) {
@@ -576,6 +578,25 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       expect(kv.readCount).toBe(0);
       expect(kv.writeCount).toBe(0);
     }
+
+    // /evolution must uphold MaskMove brand purity and strict security headers
+    const evoRes = await worker.fetch(new Request('https://car.litianc.cn/evolution'), env, ctx);
+    expect(evoRes.status).toBe(200);
+    expect(evoRes.headers.get('content-security-policy')).toContain("connect-src 'self'");
+    expect(evoRes.headers.get('x-frame-options')).toBe('DENY');
+    const evoHtml = await evoRes.text();
+    expect(evoHtml).toContain('隐号挪车');
+    expect(evoHtml).toContain('MaskMove');
+    expect(evoHtml).not.toMatch(/(?:https?:)?\/\/litianc\.cn\b/i);
+    expect(evoHtml).not.toContain('litianc.cn');
+    expect(evoHtml).not.toContain('理想 i8');
+    expect(evoHtml).not.toContain('理想i8');
+    expect(evoHtml).not.toMatch(/li\s*auto/i);
+    expect(evoHtml).not.toMatch(/\bi8\b/i);
+    expect(evoHtml).not.toContain(env.DEFAULT_PLATE_TOKEN!);
+    expect(evoHtml).not.toContain(env.ADMIN_PASSWORD!);
+    expect(evoHtml).not.toContain(env.EVOLUTION_API_TOKEN!);
+    expect(evoHtml).not.toMatch(/\b1[3-9]\d{9}\b/);
   });
 
   it('9. 全站内联 <script> 语法守卫：所有视图 HTML 中的内联 JS 均通过 Node vm.Script 编译校验', async () => {
@@ -618,6 +639,7 @@ describe('安全边界与未来迭代防退化契约测试 (Security Boundaries 
       { label: 'GET /demo', url: 'https://car.litianc.cn/demo' },
       { label: 'GET /demo/requester', url: 'https://car.litianc.cn/demo/requester' },
       { label: 'GET /demo/owner', url: 'https://car.litianc.cn/demo/owner?scenario=blocked&hasLoc=1' },
+      { label: 'GET /evolution', url: 'https://car.litianc.cn/evolution' },
       { label: 'GET /c/:plateToken', url: `https://car.litianc.cn/c/${env.DEFAULT_PLATE_TOKEN}` },
       { label: 'GET /r/:id', url: `https://car.litianc.cn/r/${requestId}?t=${stored.confirmToken}` },
       { label: 'GET /admin (login)', url: 'https://car.litianc.cn/admin' },

@@ -20,11 +20,9 @@
       "binding": "MOVE_CAR_KV",
       "id": "1567a5bef1c94fb5a08946379e22020c",
     },
-    // Step B 公开反馈与进化看板独立 KV（物理隔离，生产部署前创建后取消注释并填入真实 ID）：
-    // 运行 `npx wrangler kv namespace create FEEDBACK_KV` 获取真实 id：
-    // {
-    //   "binding": "FEEDBACK_KV",
-    //   "id": "<REAL_FEEDBACK_KV_ID>",
-    // },
+    {
+      "binding": "FEEDBACK_KV",
+      "id": "91268ae1a1e6411e99dd2b1455c2890d",
+    },
   ],
 }

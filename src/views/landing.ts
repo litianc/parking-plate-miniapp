@@ -8,6 +8,7 @@ import {
   type ResponderRole,
   type ScenarioCode,
 } from '../types';
+import { EVOLUTION_WIDGET_CSS, renderEvolutionBoardMarkup, renderEvolutionClientScript } from './evolution';
 import { renderOwnerConfirmPage } from './owner';
 import { renderRequesterPage } from './requester';
 
@@ -506,6 +507,17 @@ ${demoSectionHtml}
       </div>
     </div>
   </div>
+</section>
+
+<section id="evolution" class="section">
+  <div class="container">
+    <div class="sec-head">
+      <span class="sec-tag">PUBLIC EVOLUTION BOARD</span>
+      <h2>公开反馈与产品自进化看板</h2>
+      <p>欢迎提出使用体验建议或 Bug 反馈；每晚 22:00 统一清洗去重并建立 GitHub Issue，经自动化安全门禁与人工复核后推进上线。</p>
+    </div>
+    ${renderEvolutionBoardMarkup({ mode: 'landing' })}
+  </div>
 </section>`;
 
   return `<!DOCTYPE html>
@@ -798,6 +810,7 @@ tr:last-child td{border-bottom:0}
   padding:28px 0 36px;background:#fff;color:var(--muted);font-size:13px;text-align:center;
 }
 .footer-links{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;margin-bottom:8px;font-weight:600}
+${EVOLUTION_WIDGET_CSS}
 </style>
 </head>
 <body>
@@ -810,8 +823,8 @@ tr:last-child td{border-bottom:0}
     <nav class="nav">
       ${
         isDemoOnly
-          ? '<a href="/">← 返回介绍主页</a>'
-          : '<a href="#demo">双端 Demo</a><a href="#compare">方案对比</a><a href="#features">核心特性</a><a href="#plates">码牌预览</a><a href="#security">安全边界</a>'
+          ? '<a href="/">← 返回介绍主页</a><a href="/evolution">进化看板</a>'
+          : '<a href="#demo">双端 Demo</a><a href="#compare">方案对比</a><a href="#features">核心特性</a><a href="#plates">码牌预览</a><a href="#security">安全边界</a><a href="#evolution">进化看板</a>'
       }
       <a class="nav-ext" href="https://github.com/litianc/parking-plate-miniapp" target="_blank" rel="noopener">GitHub ↗</a>
     </nav>
@@ -825,6 +838,7 @@ ${showcaseBodyHtml}
     <div class="footer-links">
       <a href="https://github.com/litianc/parking-plate-miniapp" target="_blank" rel="noopener">GitHub 开源仓库</a>
       <a href="/demo">全屏双端沙盒 Demo</a>
+      <a href="/evolution">公开进化看板 &amp; 反馈</a>
     </div>
     <div><strong>隐号挪车 · MaskMove</strong> — 不留明文号，安全扫码挪车 · 本主页与演示环境 100% 运行 Mock 模拟数据，与生产 KV 及真实车主配置完全隔离。</div>
   </div>
@@ -1223,6 +1237,7 @@ ${showcaseBodyHtml}
   }
 })();
 </script>
+${isDemoOnly ? '' : `<script>\n${renderEvolutionClientScript({ maxCards: 6 })}\n</script>`}
 </body>
 </html>`;
 }

@@ -1,0 +1,33 @@
+# Wrangler 本地开发环境变量与密钥模板
+# 复制为 .dev.vars 后填入本地调试值（.dev.vars 已加入 .gitignore，严禁提交）
+# 生产环境密钥请通过 `npx wrangler secret put <KEY>` 写入
+
+# 管理后台登录口令（必须修改为强密码）
+ADMIN_PASSWORD=change_me_to_a_strong_password
+
+# 公开访问基准 URL（本地调试可用 http://127.0.0.1:8787，线上替换为你的自定义域名如 https://move.example.com）
+PUBLIC_BASE_URL=http://127.0.0.1:8787
+
+# 初始码牌路径密钥（仅首次 KV 未初始化时生效，之后可在 /admin 一键轮换）
+DEFAULT_PLATE_TOKEN=maskmove-demo-token-replace-me
+
+# Android 优先多通道强提醒（按需填写，留空则自动跳过对应通道）
+# 1. 飞书自定义机器人 Webhook（推荐主通道）
+FEISHU_WEBHOOK_URL=
+# 可选：飞书机器人安全设置中的“签名校验”密钥
+FEISHU_WEBHOOK_SECRET=
+
+# 2. PushPlus 微信推送（安卓/微信双触达兜底，支持群组一对多）
+PUSHPLUS_TOKEN=
+# 可选：PushPlus 群组编码（用于车主+家人同时接收）
+PUSHPLUS_TOPIC=
+
+# 3. 可选：Bark（如有 iOS/iPad 家人设备可填）
+BARK_URL=
+
+# 4. 可选：通用 JSON Webhook（兼容企业微信/钉钉/n8n/自建网关）
+GENERIC_WEBHOOK_URL=
+
+# 5. 可选：电话叫醒后超时无反馈的应急兜底联系电话（仅存 Cloudflare Secret，绝不入 KV 或前端源码）
+# 仅在扫码方已发起二次加急叫醒且满设定等待时长（默认 60 秒）车主仍未接单时，按开关解锁给本次扫码方
+FALLBACK_OWNER_CONTACT=

@@ -1,0 +1,32 @@
+{
+  "name": "parking-plate-miniapp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "隐号挪车 · MaskMove — 不留明文号，安全扫码挪车｜基于 Cloudflare Workers + KV 的隐私挪车牌与分级叫醒系统",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "lint": "eslint src tests",
+    "lint:fix": "eslint --fix src tests",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tests/tsconfig.json",
+    "test": "vitest run",
+    "check:dry-run": "wrangler deploy --dry-run",
+    "check:scope": "node scripts/check-tier-scope.mjs",
+    "smoke:local": "node scripts/smoke-local.mjs",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run check:dry-run"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.2",
+    "typescript": "<6.1.0",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.0"
+  }
+}

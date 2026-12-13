@@ -10,6 +10,7 @@ import {
   validateFeedbackSubmissionInput,
   verifyFeedbackFormTicket,
 } from './feedback';
+import { syncFeedbackSubmissionToFeishu } from './feishu-bitable';
 import { buildGeoPoint } from './geo';
 import { dispatchNotifications } from './notify';
 import { renderQrSvg } from './qrcode';
@@ -218,7 +219,7 @@ async function authorizeEvolutionRequest(
 }
 
 export default {
-  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     try {
       const url = new URL(request.url);
       const { pathname } = url;
@@ -396,6 +397,9 @@ export default {
           rateCheck.state,
           now,
         );
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(syncFeedbackSubmissionToFeishu(env, submission));
+        }
         return jsonResponse(request.url, {
           ok: true,
           feedbackId: submission.id,

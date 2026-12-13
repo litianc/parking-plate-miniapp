@@ -25,6 +25,7 @@ import {
   sanitizeMultilineText,
   sanitizeSingleLineText,
 } from './evolution-common.mjs';
+import { syncTriageToFeishuBitable } from './evolution-feishu.mjs';
 
 export const SENSITIVE_PAGE_CONTEXTS = new Set(['scan_flow', 'plate']);
 
@@ -983,6 +984,7 @@ export async function applyTriagePlan({
   apiBase = DEFAULT_API_BASE,
   repo = DEFAULT_REPO,
   omitIssueUrls = false,
+  skipFeishu = false,
   env = process.env,
   fetchImpl = fetch,
   execFileSyncImpl = execFileSync,
@@ -1039,16 +1041,26 @@ export async function applyTriagePlan({
       ...prepared,
       createdIssues: [],
       syncResponses: [],
+      feishuSync: null,
     };
   }
 
   if (dryRun) {
+    const feishuSync = await syncTriageToFeishuBitable({
+      pendingSnapshot,
+      boardSnapshot: boardSnapshot ?? [],
+      updates: prepared.updates,
+      upsertPlans: prepared.upsertPlans,
+      dryRun: true,
+      skipFeishu,
+    });
     return {
       ok: true,
       dryRun: true,
       ...prepared,
       createdIssues: [],
       syncResponses: [],
+      feishuSync,
     };
   }
 
@@ -1091,10 +1103,31 @@ export async function applyTriagePlan({
     syncResponses.push(resp);
   }
 
+  const feishuSync = await syncTriageToFeishuBitable({
+    pendingSnapshot,
+    boardSnapshot: boardSnapshot ?? [],
+    updates: prepared.updates,
+    upsertPlans: finalUpsertPlans,
+    dryRun: false,
+    skipFeishu,
+    env,
+    fetchImpl,
+    execFileSyncImpl,
+    platform,
+  });
+
+  const warnings = [...prepared.warnings];
+  if (!feishuSync.ok) {
+    warnings.push(
+      `[evolution-feishu] sync completed with ${feishuSync.failed} failure(s): ${feishuSync.errors.join('; ')}`,
+    );
+  }
+
   return {
     ok: true,
     dryRun: false,
     ...prepared,
+    warnings,
     upsertPlans: finalUpsertPlans,
     syncChunks: finalChunks,
     audit: {
@@ -1103,6 +1136,7 @@ export async function applyTriagePlan({
     },
     createdIssues,
     syncResponses,
+    feishuSync,
   };
 }
 
@@ -1112,6 +1146,7 @@ export function parseApplyArgs(argv, env = process.env) {
   let apiBase = env?.EVOLUTION_API_BASE || DEFAULT_API_BASE;
   let repo = env?.EVOLUTION_GITHUB_REPO || DEFAULT_REPO;
   let omitIssueUrls = false;
+  let skipFeishu = false;
   let json = false;
   let help = false;
 
@@ -1123,6 +1158,8 @@ export function parseApplyArgs(argv, env = process.env) {
       dryRun = true;
     } else if (arg === '--omit-issue-urls') {
       omitIssueUrls = true;
+    } else if (arg === '--skip-feishu') {
+      skipFeishu = true;
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--input') {
@@ -1154,6 +1191,7 @@ export function parseApplyArgs(argv, env = process.env) {
     apiBase: normalizeApiBase(apiBase),
     repo: normalizeRepoSlug(repo),
     omitIssueUrls,
+    skipFeishu,
     json,
     help,
   };
@@ -1161,6 +1199,15 @@ export function parseApplyArgs(argv, env = process.env) {
 
 export function formatApplyReport(result) {
   const mode = result.dryRun ? 'DRY-RUN' : 'LIVE';
+  const feishu = result.feishuSync;
+  const feishuSummary = !feishu
+    ? 'not run'
+    : feishu.skipped
+      ? `skipped (${feishu.reason || 'disabled'})`
+      : feishu.dryRun
+        ? `planned ${feishu.actions.length} feedback upsert(s), ${feishu.planSyncActions.length} plan sync(s)`
+        : `created=${feishu.created}, updated=${feishu.updated}, failed=${feishu.failed}`;
+
   const lines = [
     `[evolution-apply] (${mode}) status=${result.ok ? 'OK' : 'FAILED'}`,
     `- Pending inspected: ${result.audit.pendingCount}`,
@@ -1170,6 +1217,7 @@ export function formatApplyReport(result) {
     `- Removed plan IDs: ${result.audit.removedPlansCount}`,
     `- Deterministic escalations: ${result.audit.escalations.length}`,
     `- Sync chunks (<= ${MAX_SYNC_BODY_BYTES} B): ${result.audit.chunkCount}`,
+    `- Feishu Bitable sync: ${feishuSummary}`,
   ];
 
   if (result.errors.length > 0) {
@@ -1226,6 +1274,35 @@ export function formatApplyReport(result) {
     });
   }
 
+  if (feishu && !feishu.skipped && (feishu.actions.length > 0 || feishu.planSyncActions.length > 0)) {
+    lines.push('', 'Feishu Bitable Upsert Plan:');
+    for (const act of feishu.actions) {
+      const tier = act.updateFields['风险分级'] ? ` | tier=${act.updateFields['风险分级']}` : '';
+      const title = act.updateFields['公开计划标题'] ? ` | plan="${act.updateFields['公开计划标题']}"` : '';
+      const issue = act.updateFields['GitHub Issue']
+        ? ` | issue=${act.updateFields['GitHub Issue'].text}`
+        : '';
+      const pr = act.updateFields['GitHub PR'] ? ` | pr=${act.updateFields['GitHub PR'].text}` : '';
+      lines.push(`  - ${act.feedbackId}: ${act.feishuStatus}${tier}${title}${issue}${pr}`);
+    }
+    for (const planAct of feishu.planSyncActions) {
+      const issue = planAct.updateFields['GitHub Issue']
+        ? ` | issue=${planAct.updateFields['GitHub Issue'].text}`
+        : '';
+      const pr = planAct.updateFields['GitHub PR'] ? ` | pr=${planAct.updateFields['GitHub PR'].text}` : '';
+      lines.push(
+        `  - [board-plan ${planAct.planId}] "${planAct.nextPublicTitle}" -> ${planAct.feishuStatus}${issue}${pr}`,
+      );
+    }
+  }
+
+  if (feishu?.errors?.length) {
+    lines.push('', 'Feishu Bitable Errors:');
+    for (const ferr of feishu.errors) {
+      lines.push(`  - ${ferr}`);
+    }
+  }
+
   return lines.join('\n');
 }
 
@@ -1240,6 +1317,7 @@ function printHelp() {
       `  --api-base <url>    Worker API base URL (default: ${DEFAULT_API_BASE})`,
       `  --repo <owner/name> GitHub repository (default: ${DEFAULT_REPO})`,
       '  --omit-issue-urls   Sync issueNumber only (omit issueUrl for private repo showcase)',
+      '  --skip-feishu       Skip Feishu Bitable reconciliation and status writeback',
       '  --json              Emit machine-readable JSON output',
       '  -h, --help          Show this help message',
     ].join('\n'),

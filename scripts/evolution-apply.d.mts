@@ -12,6 +12,7 @@ import type {
   ValidatedEvolutionSyncPayload,
 } from '../src/feedback';
 import type { EvolutionSyncResponse } from './evolution-common.mjs';
+import type { FeishuTriageSyncResult } from './evolution-feishu.mjs';
 import type { SanitizedTriageSubmission } from './evolution-fetch.mjs';
 
 export declare const SENSITIVE_PAGE_CONTEXTS: ReadonlySet<string>;
@@ -112,6 +113,7 @@ export interface TriageApplyResult extends TriagePrepareResult {
   dryRun: boolean;
   createdIssues: CreatedGithubIssue[];
   syncResponses: EvolutionSyncResponse[];
+  feishuSync: FeishuTriageSyncResult | null;
 }
 
 export interface ApplyCliArgs {
@@ -120,6 +122,7 @@ export interface ApplyCliArgs {
   apiBase: string;
   repo: string;
   omitIssueUrls: boolean;
+  skipFeishu: boolean;
   json: boolean;
   help: boolean;
 }
@@ -194,6 +197,7 @@ export declare function applyTriagePlan(options?: {
   apiBase?: string;
   repo?: string;
   omitIssueUrls?: boolean;
+  skipFeishu?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   fetchImpl?: typeof fetch;
   execFileSyncImpl?: typeof execFileSync;

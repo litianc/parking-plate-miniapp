@@ -40,6 +40,7 @@ describe('tier:auto 作用域护栏单元测试 (check-tier-scope)', () => {
       'src/plate-spec.ts',
       'src/types.ts',
       'src/feedback.ts',
+      'src/feishu-bitable.ts',
       'src/views/requester.ts',
       'src/views/owner.ts',
       'src/views/admin.ts',

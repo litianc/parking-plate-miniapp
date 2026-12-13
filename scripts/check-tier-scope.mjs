@@ -15,6 +15,7 @@ export const REDLINE_EXACT = new Set(
     'src/plate-spec.ts',
     'src/types.ts',
     'src/feedback.ts',
+    'src/feishu-bitable.ts',
     'src/views/requester.ts',
     'src/views/owner.ts',
     'src/views/admin.ts',

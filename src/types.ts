@@ -7,6 +7,10 @@ export interface Env {
   DEFAULT_PLATE_TOKEN?: string;
   FEISHU_WEBHOOK_URL?: string;
   FEISHU_WEBHOOK_SECRET?: string;
+  FEISHU_APP_ID?: string;
+  FEISHU_APP_SECRET?: string;
+  FEISHU_BITABLE_APP_TOKEN?: string;
+  FEISHU_BITABLE_TABLE_ID?: string;
   PUSHPLUS_TOKEN?: string;
   PUSHPLUS_TOPIC?: string;
   BARK_URL?: string;

@@ -1020,7 +1020,7 @@ export async function applyTriagePlan({
     const resolved = resolveEvolutionToken({ env, execFileSyncImpl, platform });
     token = resolved.token;
     if (pendingSnapshot === undefined || boardSnapshot === undefined) {
-      const live = await fetchEvolutionPending({ apiBase: cleanApiBase, token, fetchImpl });
+      const live = await fetchEvolutionPending({ apiBase: cleanApiBase, token, fetchImpl, env });
       if (pendingSnapshot === undefined) pendingSnapshot = live.pending;
       if (boardSnapshot === undefined) boardSnapshot = live.board.items;
     }
@@ -1099,6 +1099,7 @@ export async function applyTriagePlan({
       token,
       payload: chunk,
       fetchImpl,
+      env,
     });
     syncResponses.push(resp);
   }

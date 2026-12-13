@@ -12,6 +12,8 @@ import {
 import {
   EvolutionConfigError,
   MAX_SYNC_BODY_BYTES,
+  buildCurlConfigInput,
+  fetchJsonWithRetry,
   resolveEvolutionToken,
 } from '../scripts/evolution-common.mjs';
 import { buildFencedTriageDocument, stripPrivateFeedbackFields } from '../scripts/evolution-fetch.mjs';
@@ -706,5 +708,233 @@ describe('Step C 每晚分拣确定性安全引擎、预检与打包测试', () 
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('10. fetchJsonWithRetry：支持 fetch failed 指数退避重试并在第 3 次成功', async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls <= 2) {
+        throw new TypeError('fetch failed');
+      }
+      return new Response(JSON.stringify({ ok: true, pending: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const sleepCalls: number[] = [];
+    const logs: string[] = [];
+
+    const result = await fetchJsonWithRetry(
+      'https://car.litianc.cn/api/evolution/pending',
+      { method: 'GET', headers: { authorization: 'Bearer tok_retry_ok' } },
+      {
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        sleepImpl: async (ms) => {
+          sleepCalls.push(ms);
+        },
+        logger: (msg) => {
+          logs.push(msg);
+        },
+        label: 'GET /api/evolution/pending',
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.status).toBe(200);
+    expect(result.attempts).toBe(3);
+    expect(result.transport).toBe('fetch');
+    expect(result.data).toEqual({ ok: true, pending: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(sleepCalls).toEqual([1000, 2000]);
+    expect(logs).toHaveLength(2);
+    expect(logs.join('\n')).not.toContain('tok_retry_ok');
+  });
+
+  it('11. fetchJsonWithRetry：支持 HTTP 503 与 TimeoutError/UND_ERR_* 重试恢复', async () => {
+    const fetch503Mock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 'UPSTREAM_BUSY', message: 'busy' }), { status: 503 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, synced: 1 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    const sleep503: number[] = [];
+
+    const res503 = await fetchJsonWithRetry(
+      'https://car.litianc.cn/api/evolution/sync',
+      { method: 'POST', body: '{}' },
+      {
+        fetchImpl: fetch503Mock,
+        sleepImpl: async (ms) => {
+          sleep503.push(ms);
+        },
+        logger: () => {},
+      },
+    );
+    expect(res503.status).toBe(200);
+    expect(res503.attempts).toBe(2);
+    expect(sleep503).toEqual([1000]);
+
+    const undiciErr = new TypeError('fetch failed');
+    (undiciErr as TypeError & { cause?: unknown }).cause = { code: 'UND_ERR_CONNECT_TIMEOUT' };
+    const fetchTimeoutMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new DOMException('The operation timed out.', 'TimeoutError'))
+      .mockRejectedValueOnce(undiciErr)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const sleepTimeout: number[] = [];
+
+    const resTimeout = await fetchJsonWithRetry(
+      'https://car.litianc.cn/api/evolution/pending',
+      { method: 'GET' },
+      {
+        fetchImpl: fetchTimeoutMock,
+        sleepImpl: async (ms) => {
+          sleepTimeout.push(ms);
+        },
+        logger: () => {},
+      },
+    );
+    expect(resTimeout.attempts).toBe(3);
+    expect(sleepTimeout).toEqual([1000, 2000]);
+  });
+
+  it('12. fetchJsonWithRetry：HTTP 401 / 400 等客户端错误立即失败且零重试', async () => {
+    for (const status of [401, 400]) {
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ code: 'CLIENT_ERR', message: `status ${status}` }), { status }),
+      );
+      const sleepMock = vi.fn(async () => {});
+      const execMock = vi.fn();
+
+      await expect(
+        fetchJsonWithRetry(
+          'https://car.litianc.cn/api/evolution/pending',
+          { method: 'GET', headers: { authorization: 'Bearer secret_401_tok' } },
+          {
+            fetchImpl: fetchMock as unknown as typeof fetch,
+            sleepImpl: sleepMock,
+            execFileSyncImpl: execMock as unknown as typeof execFileSync,
+            logger: () => {},
+            label: 'GET /api/evolution/pending',
+          },
+        ),
+      ).rejects.toThrow(new RegExp(`HTTP ${status}`));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(sleepMock).not.toHaveBeenCalled();
+      expect(execMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('13. fetchJsonWithRetry：耗尽重试后报错清晰、支持 env 参数且永不泄露密钥、mock fetch 不触发 curl', async () => {
+    const evoSecret = 'super-secret-evo-tok-999';
+    const feishuSecret = 'super-secret-feishu-val-888';
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError(`fetch failed with Bearer ${evoSecret} and ${feishuSecret}`);
+    });
+    const sleepCalls: number[] = [];
+    const logs: string[] = [];
+    const execNeverCalled = vi.fn();
+
+    let caughtError: unknown;
+    try {
+      await fetchJsonWithRetry(
+        'https://car.litianc.cn/api/evolution/pending',
+        { method: 'GET', headers: { authorization: `Bearer ${evoSecret}` } },
+        {
+          env: {
+            EVOLUTION_FETCH_RETRIES: '4',
+            EVOLUTION_FETCH_TIMEOUT_MS: '12000',
+            EVOLUTION_API_TOKEN: evoSecret,
+            FEISHU_APP_SECRET: feishuSecret,
+          },
+          fetchImpl: fetchMock as unknown as typeof fetch,
+          sleepImpl: async (ms) => {
+            sleepCalls.push(ms);
+          },
+          logger: (msg) => {
+            logs.push(msg);
+          },
+          execFileSyncImpl: execNeverCalled as unknown as typeof execFileSync,
+        },
+      );
+    } catch (err) {
+      caughtError = err;
+    }
+
+    expect(caughtError).toBeInstanceOf(EvolutionConfigError);
+    const errMessage = (caughtError as Error).message;
+    expect(errMessage).toContain('4 attempt(s)');
+    expect(errMessage).not.toContain(evoSecret);
+    expect(errMessage).not.toContain(feishuSecret);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(sleepCalls).toEqual([1000, 2000, 4000]);
+    expect(logs.join('\n')).not.toContain(evoSecret);
+    expect(logs.join('\n')).not.toContain(feishuSecret);
+    expect(execNeverCalled).not.toHaveBeenCalled();
+  });
+
+  it('14. fetchJsonWithRetry：显式启用 curl 回退时通过 --config - stdin 传鉴权头且不泄露到 argv', async () => {
+    const evoSecret = 'curl-stdin-only-secret-token';
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    });
+    const sleepCalls: number[] = [];
+    const execMock = vi.fn(() => `${JSON.stringify({ ok: true, via: 'curl' })}\n200`);
+
+    const configText = buildCurlConfigInput('https://car.litianc.cn/api/evolution/sync', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${evoSecret}`, 'content-type': 'application/json' },
+      body: '{"hello":"world"}',
+    });
+    expect(configText).toContain('url = "https://car.litianc.cn/api/evolution/sync"');
+    expect(configText).toContain(`header = "authorization: Bearer ${evoSecret}"`);
+    expect(configText).toContain('data-raw = "{\\"hello\\":\\"world\\"}"');
+
+    const res = await fetchJsonWithRetry(
+      'https://car.litianc.cn/api/evolution/pending',
+      { method: 'GET', headers: { authorization: `Bearer ${evoSecret}` } },
+      {
+        maxAttempts: 2,
+        timeoutMs: 15_000,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        sleepImpl: async (ms) => {
+          sleepCalls.push(ms);
+        },
+        logger: () => {},
+        enableCurlFallback: true,
+        execFileSyncImpl: execMock as unknown as typeof execFileSync,
+      },
+    );
+
+    expect(res.transport).toBe('curl');
+    expect(res.status).toBe(200);
+    expect(res.data).toEqual({ ok: true, via: 'curl' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sleepCalls).toEqual([1000]);
+    expect(execMock).toHaveBeenCalledTimes(1);
+
+    const [cmd, args, opts] = execMock.mock.calls[0] as unknown as [string, string[], { input?: string }];
+    expect(cmd).toBe('curl');
+    expect(args).toContain('--http1.1');
+    expect(args).toContain('--ipv4');
+    expect(args).toContain('--retry');
+    expect(args).toContain('2');
+    expect(args).toContain('--connect-timeout');
+    expect(args).toContain('15');
+    expect(args).toContain('--max-time');
+    expect(args).toContain('25');
+    expect(args).toContain('--config');
+    expect(args).toContain('-');
+    expect(args.join(' ')).not.toContain(evoSecret);
+    expect(opts.input).toContain(`header = "authorization: Bearer ${evoSecret}"`);
+    expect(opts.input).toContain('url = "https://car.litianc.cn/api/evolution/pending"');
   });
 });

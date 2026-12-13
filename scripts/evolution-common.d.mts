@@ -16,6 +16,10 @@ export declare const FEISHU_OPEN_API_ORIGIN: string;
 export declare const FEISHU_KEYCHAIN_SERVICE: string;
 export declare const FEISHU_DEFAULT_LARK_PROFILE: string;
 export declare const HTTP_TIMEOUT_MS: number;
+export declare const DEFAULT_FETCH_RETRIES: number;
+export declare const DEFAULT_BACKOFF_BASE_MS: number;
+export declare const DEFAULT_BACKOFF_MAX_MS: number;
+export declare const RETRYABLE_HTTP_STATUSES: ReadonlySet<number>;
 export declare const MAX_SYNC_BODY_BYTES: number;
 export declare const MAX_SYNC_BATCH_ITEMS: number;
 
@@ -90,19 +94,75 @@ export declare function resolveEvolutionToken(options?: {
   platform?: NodeJS.Platform;
 }): ResolvedTokenResult;
 
+export interface FetchJsonInit {
+  method?: string;
+  headers?:
+    Record<string, string> | ReadonlyArray<readonly [string, string]> | Iterable<readonly [string, string]>;
+  body?: string | Uint8Array | null;
+  signal?: AbortSignal;
+}
+
+export interface FetchJsonWithRetryOptions {
+  env?: Readonly<Record<string, string | undefined>>;
+  fetchImpl?: typeof fetch;
+  maxAttempts?: number;
+  timeoutMs?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  sleepImpl?: (ms: number) => Promise<void>;
+  logger?: (msg: string) => void;
+  enableCurlFallback?: boolean;
+  execFileSyncImpl?: typeof execFileSync;
+  label?: string;
+  redactSecrets?: readonly string[];
+}
+
+export interface FetchJsonWithRetryResult {
+  ok: true;
+  status: number;
+  data: unknown;
+  text: string;
+  attempts: number;
+  transport: 'fetch' | 'curl';
+}
+
+export declare function buildCurlConfigInput(url: string, init?: FetchJsonInit): string;
+
+export declare function fetchJsonWithRetry(
+  url: string,
+  init?: FetchJsonInit,
+  options?: FetchJsonWithRetryOptions,
+): Promise<FetchJsonWithRetryResult>;
+
 export declare function fetchEvolutionPending(options?: {
   apiBase?: string;
   token: string;
+  env?: Readonly<Record<string, string | undefined>>;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  maxAttempts?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  sleepImpl?: (ms: number) => Promise<void>;
+  logger?: (msg: string) => void;
+  enableCurlFallback?: boolean;
+  execFileSyncImpl?: typeof execFileSync;
 }): Promise<EvolutionPendingResponse>;
 
 export declare function postEvolutionSync(options: {
   apiBase?: string;
   token: string;
   payload: Record<string, unknown>;
+  env?: Readonly<Record<string, string | undefined>>;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  maxAttempts?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  sleepImpl?: (ms: number) => Promise<void>;
+  logger?: (msg: string) => void;
+  enableCurlFallback?: boolean;
+  execFileSyncImpl?: typeof execFileSync;
 }): Promise<EvolutionSyncResponse>;
 
 export declare function fetchGithubIssues(options?: {

@@ -10,6 +10,10 @@ export const FEISHU_OPEN_API_ORIGIN = 'https://open.feishu.cn';
 export const FEISHU_KEYCHAIN_SERVICE = 'maskmove-feishu-app-secret';
 export const FEISHU_DEFAULT_LARK_PROFILE = 'personal-maskmove';
 export const HTTP_TIMEOUT_MS = 15_000;
+export const DEFAULT_FETCH_RETRIES = 4;
+export const DEFAULT_BACKOFF_BASE_MS = 1000;
+export const DEFAULT_BACKOFF_MAX_MS = 8000;
+export const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 502, 503, 504]);
 export const MAX_SYNC_BODY_BYTES = 8000;
 export const MAX_SYNC_BATCH_ITEMS = 50;
 
@@ -152,9 +156,96 @@ export function resolveEvolutionToken({
   );
 }
 
-async function readJsonResponseSafely(res) {
-  const text = await res.text();
-  if (!text) return null;
+const RETRYABLE_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EAI_AGAIN',
+  'EPIPE',
+  'ENOTFOUND',
+  'ERR_SOCKET_TIMEOUT',
+]);
+
+function parsePositiveIntOption(explicitValue, envValue, fallback, { min, max }) {
+  if (explicitValue !== undefined) {
+    if (
+      typeof explicitValue === 'number' &&
+      Number.isSafeInteger(explicitValue) &&
+      explicitValue >= min &&
+      explicitValue <= max
+    ) {
+      return explicitValue;
+    }
+    return fallback;
+  }
+  if (typeof envValue === 'string') {
+    const trimmed = envValue.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed >= min && parsed <= max) {
+        return parsed;
+      }
+    }
+  }
+  return fallback;
+}
+
+function collectSecretsToRedact(init, env, extraSecrets = []) {
+  const candidates = new Set();
+  const addSecret = (val) => {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed.length >= 4) {
+        candidates.add(trimmed);
+      }
+    }
+  };
+
+  if (Array.isArray(extraSecrets)) {
+    for (const secret of extraSecrets) {
+      addSecret(secret);
+    }
+  }
+  addSecret(env?.EVOLUTION_API_TOKEN);
+  addSecret(env?.FEISHU_APP_SECRET);
+
+  if (init?.headers) {
+    try {
+      const headers = new Headers(init.headers);
+      const auth = headers.get('authorization');
+      if (auth) {
+        addSecret(auth);
+        const bearerMatch = /^Bearer\s+(.+)$/i.exec(auth.trim());
+        if (bearerMatch?.[1]) {
+          addSecret(bearerMatch[1]);
+        }
+      }
+    } catch {
+      // Ignore malformed header objects during redaction collection
+    }
+  }
+
+  return Array.from(candidates).sort((a, b) => b.length - a.length);
+}
+
+function redactSecrets(text, secrets = []) {
+  let clean = typeof text === 'string' ? text : String(text);
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length > 0) {
+      clean = clean.split(secret).join('[REDACTED]');
+    }
+  }
+  return clean
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, 'Bearer [REDACTED]')
+    .replace(/\b(token|secret|authorization)\s*[:=]\s*[A-Za-z0-9._~+/=-]{6,}/gi, '$1=[REDACTED]');
+}
+
+function parseJsonSafely(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return null;
+  }
   try {
     return JSON.parse(text);
   } catch {
@@ -162,41 +253,370 @@ async function readJsonResponseSafely(res) {
   }
 }
 
+function isRetryableNetworkError(err) {
+  if (!err || typeof err !== 'object') {
+    return /fetch failed|aborted|abort|timeout|timed out|etimedout|econnreset|und_err_|network/i.test(
+      String(err),
+    );
+  }
+
+  const cause = err.cause && typeof err.cause === 'object' ? err.cause : null;
+  const names = [err.name, cause?.name].filter((v) => typeof v === 'string');
+  if (names.some((name) => name === 'AbortError' || name === 'TimeoutError')) {
+    return true;
+  }
+
+  const codes = [err.code, cause?.code].filter((v) => typeof v === 'string');
+  if (codes.some((code) => code.startsWith('UND_ERR_') || RETRYABLE_ERROR_CODES.has(code))) {
+    return true;
+  }
+
+  const combined = [err.message, cause?.message, ...names, ...codes]
+    .filter((v) => typeof v === 'string' && v.length > 0)
+    .join(' ');
+  return /fetch failed|aborted|abort|timeout|timed out|etimedout|econnreset|und_err_|econnrefused|eai_again|socket|tls|network/i.test(
+    combined,
+  );
+}
+
+function computeBackoffMs(
+  attemptIndex,
+  { baseDelayMs = DEFAULT_BACKOFF_BASE_MS, maxDelayMs = DEFAULT_BACKOFF_MAX_MS } = {},
+) {
+  return Math.min(maxDelayMs, baseDelayMs * 2 ** (attemptIndex - 1));
+}
+
+function escapeCurlConfigValue(value) {
+  return String(value)
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t');
+}
+
+/**
+ * Serializes URL, method, headers (including Authorization), and optional body for `curl --config -`
+ * via stdin so credentials never appear in process argv (`ps`).
+ */
+export function buildCurlConfigInput(url, init = {}) {
+  const lines = [`url = "${escapeCurlConfigValue(String(url))}"`];
+  const method =
+    typeof init?.method === 'string' && init.method.trim() ? init.method.trim().toUpperCase() : 'GET';
+  lines.push(`request = "${escapeCurlConfigValue(method)}"`);
+
+  if (init?.headers) {
+    const headers = new Headers(init.headers);
+    for (const [key, value] of headers.entries()) {
+      const cleanKey = key.replace(/[\r\n]+/g, ' ').trim();
+      const cleanValue = value.replace(/[\r\n]+/g, ' ').trim();
+      if (cleanKey) {
+        lines.push(`header = "${escapeCurlConfigValue(`${cleanKey}: ${cleanValue}`)}"`);
+      }
+    }
+  }
+
+  if (init?.body !== undefined && init?.body !== null) {
+    const bodyText = typeof init.body === 'string' ? init.body : Buffer.from(init.body).toString('utf8');
+    lines.push(`data-raw = "${escapeCurlConfigValue(bodyText)}"`);
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+function executeCurlFallback(url, init, { timeoutMs, execFileSyncImpl, secrets }) {
+  const connectTimeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const maxTimeSec = Math.max(25, connectTimeoutSec + 10);
+  const args = [
+    '--silent',
+    '--show-error',
+    '--http1.1',
+    '--ipv4',
+    '--retry',
+    '2',
+    '--connect-timeout',
+    String(connectTimeoutSec),
+    '--max-time',
+    String(maxTimeSec),
+    '--write-out',
+    '\n%{http_code}',
+    '--config',
+    '-',
+  ];
+  const configInput = buildCurlConfigInput(url, init);
+
+  let stdout;
+  try {
+    stdout = execFileSyncImpl('curl', args, {
+      input: configInput,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: (maxTimeSec * 3 + 15) * 1000,
+    });
+  } catch (err) {
+    if (err && typeof err === 'object' && (err.code === 'ENOENT' || err.errno === 'ENOENT')) {
+      return { unavailable: true };
+    }
+    const stderr =
+      err && typeof err === 'object' && err.stderr
+        ? typeof err.stderr === 'string'
+          ? err.stderr
+          : Buffer.from(err.stderr).toString('utf8')
+        : '';
+    const msg = stderr.trim() || (err instanceof Error ? err.message : String(err));
+    throw new Error(redactSecrets(msg, secrets));
+  }
+
+  const rawOut = typeof stdout === 'string' ? stdout : String(stdout ?? '');
+  const cleanOut = rawOut.endsWith('\n') ? rawOut.slice(0, -1).replace(/\r$/, '') : rawOut;
+  const sepIdx = cleanOut.lastIndexOf('\n');
+  const bodyText = sepIdx >= 0 ? cleanOut.slice(0, sepIdx) : '';
+  const statusStr = (sepIdx >= 0 ? cleanOut.slice(sepIdx + 1) : cleanOut).trim();
+  const status = Number.parseInt(statusStr, 10);
+  if (!/^\d{3}$/.test(statusStr) || !Number.isSafeInteger(status) || status < 100) {
+    throw new Error('curl fallback returned an invalid HTTP status code');
+  }
+
+  return {
+    unavailable: false,
+    status,
+    text: bodyText,
+    data: parseJsonSafely(bodyText),
+  };
+}
+
+/**
+ * Executes an HTTP request expecting JSON with exponential backoff retries on transient
+ * network failures / retryable HTTP statuses, plus an optional macOS `curl --http1.1 --ipv4`
+ * fallback when using the real host `fetch`. Never logs secrets or tokens.
+ */
+export async function fetchJsonWithRetry(url, init = {}, options = {}) {
+  const {
+    env = process.env,
+    fetchImpl = fetch,
+    maxAttempts: explicitMaxAttempts,
+    timeoutMs: explicitTimeoutMs,
+    baseDelayMs = DEFAULT_BACKOFF_BASE_MS,
+    maxDelayMs = DEFAULT_BACKOFF_MAX_MS,
+    sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    logger = (msg) => console.error(msg),
+    enableCurlFallback,
+    execFileSyncImpl = execFileSync,
+    label,
+    redactSecrets: extraSecrets = [],
+  } = options;
+
+  const maxAttempts = parsePositiveIntOption(
+    explicitMaxAttempts,
+    env?.EVOLUTION_FETCH_RETRIES,
+    DEFAULT_FETCH_RETRIES,
+    { min: 1, max: 10 },
+  );
+  const timeoutMs = parsePositiveIntOption(
+    explicitTimeoutMs,
+    env?.EVOLUTION_FETCH_TIMEOUT_MS,
+    HTTP_TIMEOUT_MS,
+    { min: 100, max: 120_000 },
+  );
+
+  const method =
+    typeof init?.method === 'string' && init.method.trim() ? init.method.trim().toUpperCase() : 'GET';
+  const displayLabel = label || `${method} ${url}`;
+  const secrets = collectSecretsToRedact(init, env, extraSecrets);
+  const shouldTryCurlFallback =
+    enableCurlFallback === true || (enableCurlFallback !== false && fetchImpl === fetch);
+
+  const { signal: externalSignal, ...restInit } = init ?? {};
+  let lastFailure = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const attemptSignal = externalSignal ?? AbortSignal.timeout(timeoutMs);
+      const res = await fetchImpl(url, {
+        ...restInit,
+        signal: attemptSignal,
+      });
+      const text = await res.text();
+      const data = parseJsonSafely(text);
+
+      if (res.ok) {
+        return {
+          ok: true,
+          status: res.status,
+          data,
+          text,
+          attempts: attempt,
+          transport: 'fetch',
+        };
+      }
+
+      const code = data && typeof data.code === 'string' ? ` (${data.code})` : '';
+      const message = data && typeof data.message === 'string' ? `: ${data.message}` : '';
+
+      if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
+        throw new EvolutionConfigError(
+          redactSecrets(`${displayLabel} failed with HTTP ${res.status}${code}${message}`, secrets),
+        );
+      }
+
+      lastFailure = { kind: 'http', status: res.status, code, message };
+      if (attempt < maxAttempts) {
+        const delayMs = computeBackoffMs(attempt, { baseDelayMs, maxDelayMs });
+        logger(
+          redactSecrets(
+            `[evolution-http] ${displayLabel} returned HTTP ${res.status}${code}${message} (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms`,
+            secrets,
+          ),
+        );
+        await sleepImpl(delayMs);
+      }
+    } catch (err) {
+      if (err instanceof EvolutionConfigError) {
+        throw err;
+      }
+
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const causeCode =
+        err &&
+        typeof err === 'object' &&
+        err.cause &&
+        typeof err.cause === 'object' &&
+        typeof err.cause.code === 'string'
+          ? err.cause.code
+          : '';
+      const detail = causeCode && !rawMsg.includes(causeCode) ? `${rawMsg} (${causeCode})` : rawMsg;
+      const redactedDetail = redactSecrets(detail, secrets);
+
+      if (!isRetryableNetworkError(err)) {
+        const verb = method === 'POST' ? 'posting' : 'fetching';
+        throw new EvolutionConfigError(
+          redactSecrets(`Network error ${verb} ${url}: ${redactedDetail}`, secrets),
+        );
+      }
+
+      lastFailure = { kind: 'network', message: redactedDetail };
+      if (attempt < maxAttempts) {
+        const delayMs = computeBackoffMs(attempt, { baseDelayMs, maxDelayMs });
+        const verb = method === 'POST' ? 'posting' : 'fetching';
+        logger(
+          redactSecrets(
+            `[evolution-http] Network error ${verb} ${url} (attempt ${attempt}/${maxAttempts}): ${redactedDetail}; retrying in ${delayMs}ms`,
+            secrets,
+          ),
+        );
+        await sleepImpl(delayMs);
+      }
+    }
+  }
+
+  let curlNote = '';
+  if (shouldTryCurlFallback) {
+    logger(
+      redactSecrets(
+        `[evolution-http] ${displayLabel} failed after ${maxAttempts} fetch attempt(s); trying curl --http1.1 --ipv4 fallback`,
+        secrets,
+      ),
+    );
+    try {
+      const curlRes = executeCurlFallback(url, init, { timeoutMs, execFileSyncImpl, secrets });
+      if (curlRes && !curlRes.unavailable) {
+        if (curlRes.status >= 200 && curlRes.status < 300) {
+          return {
+            ok: true,
+            status: curlRes.status,
+            data: curlRes.data,
+            text: curlRes.text,
+            attempts: maxAttempts + 1,
+            transport: 'curl',
+          };
+        }
+        const curlCode =
+          curlRes.data && typeof curlRes.data.code === 'string' ? ` (${curlRes.data.code})` : '';
+        const curlMessage =
+          curlRes.data && typeof curlRes.data.message === 'string' ? `: ${curlRes.data.message}` : '';
+        throw new EvolutionConfigError(
+          redactSecrets(
+            `${displayLabel} failed with HTTP ${curlRes.status}${curlCode}${curlMessage} (via curl fallback after ${maxAttempts} fetch attempt(s))`,
+            secrets,
+          ),
+        );
+      }
+      if (curlRes?.unavailable) {
+        curlNote = '; curl fallback unavailable';
+      }
+    } catch (curlErr) {
+      if (curlErr instanceof EvolutionConfigError) {
+        throw curlErr;
+      }
+      const curlMsg = redactSecrets(curlErr instanceof Error ? curlErr.message : String(curlErr), secrets);
+      curlNote = `; curl fallback also failed: ${curlMsg}`;
+    }
+  }
+
+  if (lastFailure?.kind === 'http') {
+    throw new EvolutionConfigError(
+      redactSecrets(
+        `${displayLabel} failed with HTTP ${lastFailure.status}${lastFailure.code}${lastFailure.message} after ${maxAttempts} attempt(s)${curlNote}`,
+        secrets,
+      ),
+    );
+  }
+
+  const verb = method === 'POST' ? 'posting' : 'fetching';
+  throw new EvolutionConfigError(
+    redactSecrets(
+      `Network error ${verb} ${url} after ${maxAttempts} attempt(s): ${lastFailure?.message || 'unknown error'}${curlNote}`,
+      secrets,
+    ),
+  );
+}
+
 export async function fetchEvolutionPending({
   apiBase = DEFAULT_API_BASE,
   token,
+  env = process.env,
   fetchImpl = fetch,
-  timeoutMs = HTTP_TIMEOUT_MS,
+  timeoutMs,
+  maxAttempts,
+  baseDelayMs,
+  maxDelayMs,
+  sleepImpl,
+  logger,
+  enableCurlFallback,
+  execFileSyncImpl = execFileSync,
 } = {}) {
   if (typeof token !== 'string' || !token.trim()) {
     throw new EvolutionConfigError('Evolution API token is required.');
   }
+  const cleanToken = token.trim();
   const base = normalizeApiBase(apiBase);
   const url = `${base}/api/evolution/pending`;
 
-  let res;
-  try {
-    res = await fetchImpl(url, {
+  const { data } = await fetchJsonWithRetry(
+    url,
+    {
       method: 'GET',
       headers: {
-        authorization: `Bearer ${token.trim()}`,
+        authorization: `Bearer ${cleanToken}`,
         accept: 'application/json',
       },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new EvolutionConfigError(`Network error fetching ${url}: ${msg}`);
-  }
-
-  const data = await readJsonResponseSafely(res);
-  if (!res.ok) {
-    const code = data && typeof data.code === 'string' ? ` (${data.code})` : '';
-    const message = data && typeof data.message === 'string' ? `: ${data.message}` : '';
-    throw new EvolutionConfigError(
-      `GET /api/evolution/pending failed with HTTP ${res.status}${code}${message}`,
-    );
-  }
+    },
+    {
+      env,
+      fetchImpl,
+      timeoutMs,
+      maxAttempts,
+      baseDelayMs,
+      maxDelayMs,
+      sleepImpl,
+      logger,
+      enableCurlFallback,
+      execFileSyncImpl,
+      label: 'GET /api/evolution/pending',
+      redactSecrets: [cleanToken],
+    },
+  );
 
   if (
     !data ||
@@ -225,12 +645,21 @@ export async function postEvolutionSync({
   apiBase = DEFAULT_API_BASE,
   token,
   payload,
+  env = process.env,
   fetchImpl = fetch,
-  timeoutMs = HTTP_TIMEOUT_MS,
+  timeoutMs,
+  maxAttempts,
+  baseDelayMs,
+  maxDelayMs,
+  sleepImpl,
+  logger,
+  enableCurlFallback,
+  execFileSyncImpl = execFileSync,
 } = {}) {
   if (typeof token !== 'string' || !token.trim()) {
     throw new EvolutionConfigError('Evolution API token is required.');
   }
+  const cleanToken = token.trim();
   const base = normalizeApiBase(apiBase);
   const url = `${base}/api/evolution/sync`;
   const origin = new URL(base).origin;
@@ -242,30 +671,37 @@ export async function postEvolutionSync({
     );
   }
 
-  let res;
-  try {
-    res = await fetchImpl(url, {
+  const { status, data } = await fetchJsonWithRetry(
+    url,
+    {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${token.trim()}`,
+        authorization: `Bearer ${cleanToken}`,
         origin,
       },
       body,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new EvolutionConfigError(`Network error posting ${url}: ${msg}`);
-  }
+    },
+    {
+      env,
+      fetchImpl,
+      timeoutMs,
+      maxAttempts,
+      baseDelayMs,
+      maxDelayMs,
+      sleepImpl,
+      logger,
+      enableCurlFallback,
+      execFileSyncImpl,
+      label: 'POST /api/evolution/sync',
+      redactSecrets: [cleanToken],
+    },
+  );
 
-  const data = await readJsonResponseSafely(res);
-  if (!res.ok || !data || data.ok !== true) {
+  if (!data || data.ok !== true) {
     const code = data && typeof data.code === 'string' ? ` (${data.code})` : '';
     const message = data && typeof data.message === 'string' ? `: ${data.message}` : '';
-    throw new EvolutionConfigError(
-      `POST /api/evolution/sync failed with HTTP ${res.status}${code}${message}`,
-    );
+    throw new EvolutionConfigError(`POST /api/evolution/sync failed with HTTP ${status}${code}${message}`);
   }
 
   return data;

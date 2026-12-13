@@ -214,7 +214,7 @@ export async function runPrecheck({
   platform = process.platform,
 } = {}) {
   const { token, source } = resolveEvolutionToken({ env, execFileSyncImpl, platform });
-  const { pending, board } = await fetchEvolutionPending({ apiBase, token, fetchImpl });
+  const { pending, board } = await fetchEvolutionPending({ apiBase, token, fetchImpl, env });
 
   const trackableItems = board.items.filter(
     (item) =>

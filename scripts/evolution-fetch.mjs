@@ -167,7 +167,7 @@ export async function runFetch({
   const cleanApiBase = normalizeApiBase(apiBase);
   const cleanRepo = normalizeRepoSlug(repo);
   const { token, source } = resolveEvolutionToken({ env, execFileSyncImpl, platform });
-  const { pending, board } = await fetchEvolutionPending({ apiBase: cleanApiBase, token, fetchImpl });
+  const { pending, board } = await fetchEvolutionPending({ apiBase: cleanApiBase, token, fetchImpl, env });
 
   const existingIssues = skipGithub
     ? []

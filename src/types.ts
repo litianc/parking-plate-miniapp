@@ -1,4 +1,5 @@
 export interface Env {
+  ASSETS?: Fetcher;
   MOVE_CAR_KV: KVNamespace;
   FEEDBACK_KV?: KVNamespace;
   ADMIN_PASSWORD?: string;

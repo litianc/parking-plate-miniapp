@@ -12,6 +12,7 @@ import {
 } from './feedback';
 import { syncFeedbackSubmissionToFeishu } from './feishu-bitable';
 import { buildGeoPoint } from './geo';
+import { LANDING_VIDEO, serveLandingVideo } from './landing-video';
 import { dispatchNotifications } from './notify';
 import { renderQrSvg } from './qrcode';
 import {
@@ -225,6 +226,10 @@ export default {
       const { pathname } = url;
       const method = request.method.toUpperCase();
 
+      if ((method === 'GET' || method === 'HEAD') && pathname === LANDING_VIDEO && env.ASSETS) {
+        return await serveLandingVideo(request, env.ASSETS);
+      }
+
       // Reject non-GET/POST methods explicitly
       if (method !== 'GET' && method !== 'POST') {
         if (pathname.startsWith('/api/')) {
@@ -255,7 +260,7 @@ export default {
       // 1. Root landing showcase & isolated latest-code Mock Demo workbench (zero KV / secret exposure)
       if (method === 'GET' && pathname === '/') {
         return htmlResponse(request.url, renderLandingPage('landing', resolveBaseUrl(request, env)), 200, {
-          'content-security-policy': STRICT_DEMO_HOST_CSP,
+          'content-security-policy': `${STRICT_DEMO_HOST_CSP}; media-src 'self'`,
           'cache-control': PUBLIC_STATIC_CACHE_CONTROL,
         });
       }

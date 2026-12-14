@@ -156,6 +156,8 @@ function buildSmokeWranglerConfig(repoRoot) {
   delete parsed.$schema;
   delete parsed.routes;
   parsed.main = join(repoRoot, 'src', 'index.ts');
+  // The isolated Wrangler config lives outside the repository.
+  parsed.assets.directory = resolve(repoRoot, parsed.assets.directory);
   parsed.kv_namespaces = [
     { binding: 'MOVE_CAR_KV', id: 'local-smoke-move-car-kv' },
     { binding: 'FEEDBACK_KV', id: 'local-smoke-feedback-kv' },
@@ -245,6 +247,39 @@ async function stopChildProcess(child, childState) {
   }
 }
 
+async function checkLandingVideo(baseUrl, html) {
+  const path = /<video\b[^>]*\bsrc="(\/media\/video\/[\w.-]+\.mp4)"/.exec(html)?.[1];
+  assert(path, 'GET /: missing local demo video');
+  const file = readFileSync(new URL(`../public${path}`, import.meta.url));
+  const size = file.length;
+  for (const [range, start, end] of [
+    ['0-1', 0, 1],
+    ['65530-65545', 65530, 65545],
+    ['-128', size - 128, size - 1],
+    [`${size - 16}-`, size - 16, size - 1],
+  ]) {
+    const res = await fetch(baseUrl + path, {
+      headers: { Range: 'bytes=' + range },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    assert(res.status === 206, `Range ${range}: expected 206, got ${res.status}`);
+    assert(res.headers.get('content-type') === 'video/mp4', 'Expected MP4 response');
+    assert(res.headers.get('accept-ranges') === 'bytes', 'Missing Accept-Ranges');
+    assert(res.headers.get('cache-control')?.includes('immutable'), 'Expected immutable MP4');
+    assert(res.headers.get('content-range') === `bytes ${start}-${end}/${size}`, 'Incorrect Content-Range');
+    assert(Number(res.headers.get('content-length')) === end - start + 1, 'Incorrect Content-Length');
+    assert(file.subarray(start, end + 1).equals(Buffer.from(await res.arrayBuffer())), 'Incorrect MP4 bytes');
+  }
+  const invalid = await fetch(baseUrl + path, {
+    headers: { Range: `bytes=${size}-` },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  assert(
+    invalid.status === 416 && invalid.headers.get('content-range') === `bytes */${size}`,
+    'Expected 416',
+  );
+}
+
 async function runHttpSmoke(baseUrl) {
   const checks = [];
 
@@ -286,6 +321,8 @@ async function runHttpSmoke(baseUrl) {
   assertNoForbiddenBrand('GET /', rootHtml);
   assertNoSecrets('GET /', rootHtml);
   checks.push('GET / -> 200 (MaskMove brand, public max-age=300 cache, strict security headers, zero leaks)');
+  await checkLandingVideo(baseUrl, rootHtml);
+  checks.push('Landing MP4 -> 206/416 (probe, middle, suffix, open-ended and invalid ranges)');
 
   // 2. GET /demo, /demo/requester, /demo/owner
   const demoRes = await fetch(`${baseUrl}/demo`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });

@@ -2,6 +2,7 @@ name: CI Guardrails
 
 on:
   pull_request:
+    # Keep labeled/unlabeled so PR label additions (e.g. tier:auto) always re-run scope checks
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
@@ -10,12 +11,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   guardrails:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -230,7 +230,7 @@ function collectSecretsToRedact(init, env, extraSecrets = []) {
   return Array.from(candidates).sort((a, b) => b.length - a.length);
 }
 
-function redactSecrets(text, secrets = []) {
+export function redactSecrets(text, secrets = []) {
   let clean = typeof text === 'string' ? text : String(text);
   for (const secret of secrets) {
     if (typeof secret === 'string' && secret.length > 0) {
@@ -384,6 +384,305 @@ function executeCurlFallback(url, init, { timeoutMs, execFileSyncImpl, secrets }
     text: bodyText,
     data: parseJsonSafely(bodyText),
   };
+}
+
+function headersToRecord(headers) {
+  const out = {};
+  if (!headers) return out;
+  if (typeof headers.forEach === 'function') {
+    headers.forEach((value, key) => {
+      const lowerKey = String(key).toLowerCase();
+      out[lowerKey] = out[lowerKey] !== undefined ? `${out[lowerKey]}, ${String(value)}` : String(value);
+    });
+    return out;
+  }
+  if (typeof headers === 'object') {
+    for (const [key, value] of Object.entries(headers)) {
+      if (value !== undefined && value !== null) {
+        out[String(key).toLowerCase()] = String(value);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Parses `curl --include` stdout (handling interim 1xx status blocks without scanning response body).
+ */
+export function parseCurlIncludeResponse(rawOutput) {
+  const raw = typeof rawOutput === 'string' ? rawOutput : String(rawOutput ?? '');
+  let cursor = 0;
+
+  while (cursor < raw.length) {
+    const separatorRe = /\r?\n\r?\n/g;
+    separatorRe.lastIndex = cursor;
+    const match = separatorRe.exec(raw);
+    if (!match) {
+      throw new Error('curl fallback returned malformed HTTP response headers');
+    }
+
+    const headerBlock = raw.slice(cursor, match.index);
+    const lines = headerBlock.split(/\r?\n/);
+    const statusLine = lines[0]?.trim() || '';
+    const statusMatch = /^HTTP\/\d+(?:\.\d+)?\s+(\d{3})(?:\s.*)?$/i.exec(statusLine);
+    if (!statusMatch) {
+      throw new Error('curl fallback returned an invalid HTTP status line');
+    }
+
+    const status = Number.parseInt(statusMatch[1], 10);
+    if (!Number.isSafeInteger(status) || status < 100) {
+      throw new Error('curl fallback returned an invalid HTTP status code');
+    }
+
+    const headers = {};
+    for (let i = 1; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (!line) continue;
+      const colonIdx = line.indexOf(':');
+      if (colonIdx <= 0) continue;
+      const key = line.slice(0, colonIdx).trim().toLowerCase();
+      const value = line.slice(colonIdx + 1).trim();
+      if (key) {
+        headers[key] = headers[key] !== undefined ? `${headers[key]}, ${value}` : value;
+      }
+    }
+
+    const bodyStart = match.index + match[0].length;
+    if (status >= 100 && status < 200) {
+      cursor = bodyStart;
+      continue;
+    }
+
+    return {
+      status,
+      headers,
+      text: raw.slice(bodyStart),
+    };
+  }
+
+  throw new Error('curl fallback returned an empty HTTP response');
+}
+
+function executeCurlHttpFallback(url, init, { timeoutMs, execFileSyncImpl, secrets }) {
+  const connectTimeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const maxTimeSec = Math.max(25, connectTimeoutSec + 10);
+  const args = [
+    '--silent',
+    '--show-error',
+    '--include',
+    '--http1.1',
+    '--ipv4',
+    '--retry',
+    '2',
+    '--connect-timeout',
+    String(connectTimeoutSec),
+    '--max-time',
+    String(maxTimeSec),
+    '--config',
+    '-',
+  ];
+  const configInput = buildCurlConfigInput(url, init);
+
+  let stdout;
+  try {
+    stdout = execFileSyncImpl('curl', args, {
+      input: configInput,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: (maxTimeSec * 3 + 15) * 1000,
+    });
+  } catch (err) {
+    if (err && typeof err === 'object' && (err.code === 'ENOENT' || err.errno === 'ENOENT')) {
+      return { unavailable: true };
+    }
+    const stderr =
+      err && typeof err === 'object' && err.stderr
+        ? typeof err.stderr === 'string'
+          ? err.stderr
+          : Buffer.from(err.stderr).toString('utf8')
+        : '';
+    const msg = stderr.trim() || (err instanceof Error ? err.message : String(err));
+    throw new Error(redactSecrets(msg, secrets));
+  }
+
+  const parsed = parseCurlIncludeResponse(stdout);
+  return {
+    unavailable: false,
+    status: parsed.status,
+    headers: parsed.headers,
+    text: parsed.text,
+  };
+}
+
+/**
+ * Executes a raw HTTP request (HTML/JSON/404 probe) with exponential backoff retries on transient
+ * network failures / retryable HTTP statuses, preserving response headers and non-retryable
+ * status codes (such as 200, 404, 500). Includes optional macOS `curl --http1.1 --ipv4` fallback.
+ */
+export async function fetchHttpWithRetry(url, init = {}, options = {}) {
+  const {
+    env = process.env,
+    fetchImpl = fetch,
+    maxAttempts: explicitMaxAttempts,
+    timeoutMs: explicitTimeoutMs,
+    baseDelayMs = DEFAULT_BACKOFF_BASE_MS,
+    maxDelayMs = DEFAULT_BACKOFF_MAX_MS,
+    sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    logger = (msg) => console.error(msg),
+    enableCurlFallback,
+    execFileSyncImpl = execFileSync,
+    label,
+    redactSecrets: extraSecrets = [],
+  } = options;
+
+  const maxAttempts = parsePositiveIntOption(
+    explicitMaxAttempts,
+    env?.EVOLUTION_FETCH_RETRIES,
+    DEFAULT_FETCH_RETRIES,
+    { min: 1, max: 10 },
+  );
+  const timeoutMs = parsePositiveIntOption(
+    explicitTimeoutMs,
+    env?.EVOLUTION_FETCH_TIMEOUT_MS,
+    HTTP_TIMEOUT_MS,
+    { min: 100, max: 120_000 },
+  );
+
+  const method =
+    typeof init?.method === 'string' && init.method.trim() ? init.method.trim().toUpperCase() : 'GET';
+  const displayLabel = label || `${method} ${url}`;
+  const secrets = collectSecretsToRedact(init, env, extraSecrets);
+  const shouldTryCurlFallback =
+    enableCurlFallback === true || (enableCurlFallback !== false && fetchImpl === fetch);
+
+  const { signal: externalSignal, ...restInit } = init ?? {};
+  let lastFailure = null;
+  let lastHttpResponse = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const attemptSignal = externalSignal ?? AbortSignal.timeout(timeoutMs);
+      const res = await fetchImpl(url, {
+        ...restInit,
+        signal: attemptSignal,
+      });
+      const text = await res.text();
+      const headers = headersToRecord(res.headers);
+
+      if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
+        return {
+          ok: Boolean(res.ok),
+          status: res.status,
+          headers,
+          text,
+          attempts: attempt,
+          transport: 'fetch',
+        };
+      }
+
+      lastHttpResponse = {
+        ok: Boolean(res.ok),
+        status: res.status,
+        headers,
+        text,
+        attempts: attempt,
+        transport: 'fetch',
+      };
+      lastFailure = { kind: 'http', status: res.status };
+      if (attempt < maxAttempts) {
+        const delayMs = computeBackoffMs(attempt, { baseDelayMs, maxDelayMs });
+        logger(
+          redactSecrets(
+            `[evolution-http] ${displayLabel} returned HTTP ${res.status} (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms`,
+            secrets,
+          ),
+        );
+        await sleepImpl(delayMs);
+      }
+    } catch (err) {
+      if (err instanceof EvolutionConfigError) {
+        throw err;
+      }
+
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const causeCode =
+        err &&
+        typeof err === 'object' &&
+        err.cause &&
+        typeof err.cause === 'object' &&
+        typeof err.cause.code === 'string'
+          ? err.cause.code
+          : '';
+      const detail = causeCode && !rawMsg.includes(causeCode) ? `${rawMsg} (${causeCode})` : rawMsg;
+      const redactedDetail = redactSecrets(detail, secrets);
+
+      if (!isRetryableNetworkError(err)) {
+        const verb = method === 'POST' ? 'posting' : 'fetching';
+        throw new EvolutionConfigError(
+          redactSecrets(`Network error ${verb} ${url}: ${redactedDetail}`, secrets),
+        );
+      }
+
+      lastHttpResponse = null;
+      lastFailure = { kind: 'network', message: redactedDetail };
+      if (attempt < maxAttempts) {
+        const delayMs = computeBackoffMs(attempt, { baseDelayMs, maxDelayMs });
+        const verb = method === 'POST' ? 'posting' : 'fetching';
+        logger(
+          redactSecrets(
+            `[evolution-http] Network error ${verb} ${url} (attempt ${attempt}/${maxAttempts}): ${redactedDetail}; retrying in ${delayMs}ms`,
+            secrets,
+          ),
+        );
+        await sleepImpl(delayMs);
+      }
+    }
+  }
+
+  let curlNote = '';
+  if (shouldTryCurlFallback) {
+    logger(
+      redactSecrets(
+        `[evolution-http] ${displayLabel} failed after ${maxAttempts} fetch attempt(s); trying curl --http1.1 --ipv4 fallback`,
+        secrets,
+      ),
+    );
+    try {
+      const curlRes = executeCurlHttpFallback(url, init, { timeoutMs, execFileSyncImpl, secrets });
+      if (curlRes && !curlRes.unavailable) {
+        return {
+          ok: curlRes.status >= 200 && curlRes.status < 300,
+          status: curlRes.status,
+          headers: curlRes.headers,
+          text: curlRes.text,
+          attempts: maxAttempts + 1,
+          transport: 'curl',
+        };
+      }
+      if (curlRes?.unavailable) {
+        curlNote = '; curl fallback unavailable';
+      }
+    } catch (curlErr) {
+      if (curlErr instanceof EvolutionConfigError) {
+        throw curlErr;
+      }
+      const curlMsg = redactSecrets(curlErr instanceof Error ? curlErr.message : String(curlErr), secrets);
+      curlNote = `; curl fallback also failed: ${curlMsg}`;
+    }
+  }
+
+  if (lastHttpResponse) {
+    return lastHttpResponse;
+  }
+
+  const verb = method === 'POST' ? 'posting' : 'fetching';
+  throw new EvolutionConfigError(
+    redactSecrets(
+      `Network error ${verb} ${url} after ${maxAttempts} attempt(s): ${lastFailure?.message || 'unknown error'}${curlNote}`,
+      secrets,
+    ),
+  );
 }
 
 /**

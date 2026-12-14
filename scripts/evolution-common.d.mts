@@ -126,13 +126,36 @@ export interface FetchJsonWithRetryResult {
   transport: 'fetch' | 'curl';
 }
 
+export interface FetchHttpWithRetryResult {
+  ok: boolean;
+  status: number;
+  headers: Record<string, string>;
+  text: string;
+  attempts: number;
+  transport: 'fetch' | 'curl';
+}
+
+export interface ParsedCurlIncludeResponse {
+  status: number;
+  headers: Record<string, string>;
+  text: string;
+}
+
 export declare function buildCurlConfigInput(url: string, init?: FetchJsonInit): string;
+export declare function parseCurlIncludeResponse(rawOutput: string): ParsedCurlIncludeResponse;
+export declare function redactSecrets(text: unknown, secrets?: readonly string[]): string;
 
 export declare function fetchJsonWithRetry(
   url: string,
   init?: FetchJsonInit,
   options?: FetchJsonWithRetryOptions,
 ): Promise<FetchJsonWithRetryResult>;
+
+export declare function fetchHttpWithRetry(
+  url: string,
+  init?: FetchJsonInit,
+  options?: FetchJsonWithRetryOptions,
+): Promise<FetchHttpWithRetryResult>;
 
 export declare function fetchEvolutionPending(options?: {
   apiBase?: string;

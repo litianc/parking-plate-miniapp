@@ -17,6 +17,12 @@ import {
   resolveEvolutionToken,
 } from '../scripts/evolution-common.mjs';
 import { buildFencedTriageDocument, stripPrivateFeedbackFields } from '../scripts/evolution-fetch.mjs';
+import {
+  isIssueReferencedByPr,
+  parseAutoPrecheckArgs,
+  runAutoPrecheck,
+  selectEligibleAutoIssue,
+} from '../scripts/evolution-auto-precheck.mjs';
 import { detectBoardGithubDrift, evaluatePrecheck, runPrecheck } from '../scripts/evolution-precheck.mjs';
 import { validateEvolutionSyncPayload } from '../src/feedback';
 import type { FeedbackSubmission, PublicEvolutionPlanItem } from '../src/types';
@@ -936,5 +942,235 @@ describe('Step C 每晚分拣确定性安全引擎、预检与打包测试', () 
     expect(args.join(' ')).not.toContain(evoSecret);
     expect(opts.input).toContain(`header = "authorization: Bearer ${evoSecret}"`);
     expect(opts.input).toContain('url = "https://car.litianc.cn/api/evolution/pending"');
+  });
+});
+
+describe('Phase 2 零 Token tier:auto 预检与选单测试 (evolution-auto-precheck)', () => {
+  it('15. selectEligibleAutoIssue：按 FIFO 选出最老的合法 tier:auto Issue', () => {
+    const selected = selectEligibleAutoIssue(
+      [
+        {
+          number: 18,
+          title: '较晚提交的文案优化',
+          labels: [{ name: 'source:user-feedback' }, { name: 'tier:auto' }],
+          createdAt: '2026-12-14T10:00:00Z',
+          url: 'https://github.com/litianc/parking-plate-miniapp/issues/18',
+        },
+        {
+          number: 15,
+          title: '最早提交的首页焦点优化',
+          labels: [{ name: 'source:user-feedback' }, { name: 'tier:auto' }, { name: 'enhancement' }],
+          createdAt: '2026-12-13T08:00:00Z',
+          url: 'https://github.com/litianc/parking-plate-miniapp/issues/15',
+        },
+        {
+          number: 16,
+          title: '同日但较晚的看板间距调整',
+          labels: [{ name: 'source:user-feedback' }, { name: 'tier:auto' }],
+          createdAt: '2026-12-13T09:30:00Z',
+          url: 'https://github.com/litianc/parking-plate-miniapp/issues/16',
+        },
+      ],
+      [],
+    );
+
+    expect(selected?.number).toBe(15);
+    expect(selected?.title).toBe('最早提交的首页焦点优化');
+  });
+
+  it('16. selectEligibleAutoIssue：Fail-Closed 剔除同时携带 tier:human-review 或 triage:needs-owner 的 Issue', () => {
+    const selected = selectEligibleAutoIssue(
+      [
+        {
+          number: 11,
+          title: '既标 auto 又标 human-review（必须跳过）',
+          labels: [{ name: 'source:user-feedback' }, { name: 'tier:auto' }, { name: 'tier:human-review' }],
+          createdAt: '2026-12-10T01:00:00Z',
+        },
+        {
+          number: 12,
+          title: '既标 auto 又标 triage:needs-owner（必须跳过）',
+          labels: [{ name: 'source:user-feedback' }, { name: 'tier:auto' }, { name: 'triage:needs-owner' }],
+          createdAt: '2026-12-10T02:00:00Z',
+        },
+        {
+          number: 13,
+          title: '缺少 tier:auto 标签（必须跳过）',
+          labels: [{ name: 'source:user-feedback' }],
+          createdAt: '2026-12-10T03:00:00Z',
+        },
+        {
+          number: 14,
+          title: '纯正可自动执行的 Issue',
+          labels: [{ name: 'source:user-feedback' }, { name: 'tier:auto' }],
+          createdAt: '2026-12-12T03:00:00Z',
+        },
+      ],
+      [],
+    );
+
+    expect(selected?.number).toBe(14);
+  });
+
+  it('17. selectEligibleAutoIssue：剔除已被 open PR 认领（body / title / branch）的 Issue 且不误伤前缀数字', () => {
+    const issues = [
+      {
+        number: 7,
+        title: '被 body Closes #7 认领',
+        labels: [{ name: 'tier:auto' }],
+        createdAt: '2026-12-10T01:00:00Z',
+      },
+      {
+        number: 8,
+        title: '被 title (#8) 认领',
+        labels: [{ name: 'tier:auto' }],
+        createdAt: '2026-12-10T02:00:00Z',
+      },
+      {
+        number: 9,
+        title: '被分支 feat/issue-9-fix 认领',
+        labels: [{ name: 'tier:auto' }],
+        createdAt: '2026-12-10T03:00:00Z',
+      },
+      {
+        number: 70,
+        title: '数字前缀为 7 的独立 Issue #70（不能被 #7 或 issue-7 误排除）',
+        labels: [{ name: 'tier:auto' }],
+        createdAt: '2026-12-11T04:00:00Z',
+      },
+    ];
+    const openPrs = [
+      {
+        number: 101,
+        title: 'feat(evolution): layout clarity',
+        body: 'Closes #7\n\ndetails',
+        headRefName: 'feat/issue-7-evolution-layout-clarity',
+      },
+      {
+        number: 102,
+        title: 'docs: polish copy (#8)',
+        body: '',
+        headRefName: 'docs/copy-update',
+      },
+      {
+        number: 103,
+        title: 'style(landing): spacing',
+        body: 'Fixes #999',
+        headRefName: 'feat/issue-9-landing-spacing',
+      },
+    ];
+
+    expect(isIssueReferencedByPr(7, openPrs[0])).toBe(true);
+    expect(isIssueReferencedByPr(70, openPrs[0])).toBe(false);
+    expect(isIssueReferencedByPr(8, openPrs[1])).toBe(true);
+    expect(isIssueReferencedByPr(9, openPrs[2])).toBe(true);
+
+    const selected = selectEligibleAutoIssue(issues, openPrs);
+    expect(selected?.number).toBe(70);
+  });
+
+  it('18. selectEligibleAutoIssue：队列为空或全部被排除时返回 null', () => {
+    expect(selectEligibleAutoIssue([], [])).toBeNull();
+    expect(
+      selectEligibleAutoIssue(
+        [
+          {
+            number: 21,
+            title: '已认领',
+            labels: [{ name: 'tier:auto' }],
+            createdAt: '2026-12-12T00:00:00Z',
+          },
+          {
+            number: 22,
+            title: '人工审核',
+            labels: [{ name: 'tier:auto' }, { name: 'tier:human-review' }],
+            createdAt: '2026-12-12T01:00:00Z',
+          },
+        ],
+        [{ number: 201, title: 'WIP', body: 'Fixes #21', headRefName: 'issue-21' }],
+      ),
+    ).toBeNull();
+  });
+
+  it('19. runAutoPrecheck：精准调用 gh CLI 查询并返回 0 / 1 / 异常退出码', () => {
+    const calls: string[][] = [];
+    const execProceed = vi.fn((cmd: string, args?: readonly string[]) => {
+      expect(cmd).toBe('gh');
+      const argList = [...(args ?? [])];
+      calls.push(argList);
+      if (argList[0] === 'issue') {
+        return JSON.stringify([
+          {
+            number: 31,
+            title: '优化手机端表单按钮间距',
+            labels: [{ name: 'source:user-feedback' }, { name: 'tier:auto' }],
+            createdAt: '2026-12-14T01:00:00Z',
+            url: 'https://github.com/litianc/parking-plate-miniapp/issues/31',
+          },
+        ]);
+      }
+      if (argList[0] === 'pr') {
+        return JSON.stringify([]);
+      }
+      throw new Error('Unexpected gh call');
+    });
+
+    const proceedRes = runAutoPrecheck({ execFileSyncImpl: execProceed as unknown as typeof execFileSync });
+    expect(proceedRes.shouldRun).toBe(true);
+    expect(proceedRes.exitCode).toBe(0);
+    expect(proceedRes.selectedIssue?.number).toBe(31);
+    expect(proceedRes.reason).toBe('proceed: issue #31 (优化手机端表单按钮间距)');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual([
+      'issue',
+      'list',
+      '-R',
+      'litianc/parking-plate-miniapp',
+      '--state',
+      'open',
+      '--label',
+      'source:user-feedback',
+      '--label',
+      'tier:auto',
+      '--limit',
+      '20',
+      '--json',
+      'number,title,labels,createdAt,url',
+    ]);
+    expect(calls[1]).toEqual([
+      'pr',
+      'list',
+      '-R',
+      'litianc/parking-plate-miniapp',
+      '--state',
+      'open',
+      '--limit',
+      '20',
+      '--json',
+      'number,title,body,headRefName,labels,url',
+    ]);
+
+    const execIdle = vi.fn((_cmd: string, args?: readonly string[]) => {
+      if (args?.[0] === 'issue') return '[]';
+      if (args?.[0] === 'pr') return '[]';
+      throw new Error('Unexpected');
+    });
+    const idleRes = runAutoPrecheck({ execFileSyncImpl: execIdle as unknown as typeof execFileSync });
+    expect(idleRes.shouldRun).toBe(false);
+    expect(idleRes.exitCode).toBe(1);
+    expect(idleRes.selectedIssue).toBeNull();
+    expect(idleRes.reason).toBe('idle: 0 eligible open tier:auto issues -> skip');
+
+    const execErr = vi.fn(() => {
+      throw new Error('gh auth failed');
+    });
+    expect(() => runAutoPrecheck({ execFileSyncImpl: execErr as unknown as typeof execFileSync })).toThrow(
+      EvolutionConfigError,
+    );
+    expect(parseAutoPrecheckArgs(['--json', '--repo', 'litianc/parking-plate-miniapp'])).toEqual({
+      repo: 'litianc/parking-plate-miniapp',
+      json: true,
+      help: false,
+    });
   });
 });

@@ -99,7 +99,7 @@ function renderSafeRepoLinkMarkup(label: string, url: string | undefined): strin
 function renderServerPlanCards(items: PublicEvolutionPlanItem[], maxCards: number): string {
   const slice = items.slice(0, maxCards);
   if (slice.length === 0) {
-    return '<div class="evo-empty">暂无已公开的进化计划，欢迎在右侧提交第一条建议；每晚 22:00 将自动分拣去重并创建 GitHub Issue。</div>';
+    return '<div class="evo-empty">暂无已公开的进化计划，欢迎提交第一条建议；每晚 22:00 将自动分拣去重并创建 GitHub Issue。</div>';
   }
 
   return slice
@@ -139,10 +139,15 @@ export const EVOLUTION_WIDGET_CSS = `
 }
 @media(max-width:860px){.evo-summary{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:480px){.evo-summary{grid-template-columns:1fr}}
+.evo-summary.evo-summary-compact{
+  grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px;
+}
+@media(max-width:560px){.evo-summary.evo-summary-compact{grid-template-columns:repeat(2,1fr)}}
 .evo-stat{
   background:#fff;border:1px solid var(--ice-bd);border-radius:14px;padding:12px 14px;
   box-shadow:0 4px 12px rgba(15,76,129,.04);
 }
+.evo-summary-compact .evo-stat{padding:10px 12px}
 .evo-stat-val{font-size:20px;font-weight:800;color:var(--ocean-deep);line-height:1.25}
 .evo-stat-val.evo-stat-sm{font-size:13.5px;font-weight:700;padding-top:4px}
 .evo-stat-lbl{font-size:12px;color:var(--muted);margin-top:3px;font-weight:600}
@@ -170,6 +175,16 @@ export const EVOLUTION_WIDGET_CSS = `
 }
 .evo-grid{display:grid;grid-template-columns:1.25fr .9fr;gap:22px;align-items:start}
 @media(max-width:920px){.evo-grid{grid-template-columns:1fr}}
+.evo-grid-form-first{
+  display:grid;grid-template-columns:minmax(340px,430px) minmax(0,1fr);gap:24px;align-items:start;
+}
+@media(max-width:920px){.evo-grid-form-first{grid-template-columns:1fr}}
+.evo-board-col{min-width:0}
+.evo-board-head{
+  display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;
+}
+.evo-board-title{margin:0;font-size:18px;font-weight:800;line-height:1.3;color:var(--ink)}
+.evo-board-sync{font-size:12.5px;color:var(--muted);font-weight:600}
 .evo-cards{display:grid;gap:12px}
 .evo-card{
   background:#fff;border:1px solid var(--ice-bd);border-radius:16px;padding:16px 18px;
@@ -203,35 +218,50 @@ export const EVOLUTION_WIDGET_CSS = `
 }
 .evo-more-wrap{margin-top:14px;display:flex;justify-content:flex-start}
 .evo-form-card{
-  background:#fff;border:1px solid var(--ice-bd);border-radius:18px;padding:20px;
+  background:#fff;border:1px solid var(--ice-bd);border-radius:18px;padding:18px 20px;
   box-shadow:0 10px 26px rgba(15,76,129,.07);position:relative;
 }
+.evo-form-primary{
+  border:1.5px solid #93c5fd;
+  box-shadow:0 12px 30px rgba(24,116,205,.11);
+}
+@media(min-width:921px){.evo-form-primary{position:sticky;top:76px}}
+.evo-form-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;
+}
+.evo-form-title{margin:0;font-size:18px;font-weight:800;line-height:1.3;color:var(--ink)}
+.evo-form-card>.evo-form-title{margin-bottom:6px}
+.evo-form-pill{
+  display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;
+  font-size:11.5px;font-weight:700;background:var(--ice);color:var(--ocean-deep);border:1px solid var(--ice-bd);
+}
 .evo-form-card h3{margin:0 0 6px;font-size:17px;color:var(--ink)}
-.evo-form-sub{margin:0 0 14px;font-size:13px;color:var(--muted)}
-.evo-field{margin-bottom:12px}
-.evo-field label{display:block;font-size:12.5px;font-weight:700;color:var(--slate);margin-bottom:5px}
+.evo-form-sub{margin:0 0 12px;font-size:13px;color:var(--muted);line-height:1.5}
+.evo-field{margin-bottom:10px}
+.evo-field label{display:block;font-size:12.5px;font-weight:700;color:var(--slate);margin-bottom:4px}
 .evo-field-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:520px){.evo-field-row{grid-template-columns:1fr}}
 .evo-input,.evo-select,.evo-textarea{
-  width:100%;padding:9px 11px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;
+  width:100%;padding:8px 11px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;
   color:var(--ink);font:inherit;font-size:13.5px;transition:border-color .15s,background .15s;
 }
 .evo-input:focus,.evo-select:focus,.evo-textarea:focus{
   outline:none;border-color:var(--ocean);background:#fff;box-shadow:0 0 0 3px rgba(24,116,205,.12);
 }
-.evo-textarea{resize:vertical;min-height:92px}
+.evo-textarea{resize:vertical;min-height:84px}
 .evo-hp{
   position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;
 }
 .evo-privacy-tip{
-  padding:9px 11px;border-radius:10px;font-size:12px;color:var(--ocean-deep);
-  background:var(--ice-bg);border:1px solid var(--ice-bd);margin-bottom:12px;
+  padding:8px 11px;border-radius:10px;font-size:12px;color:var(--ocean-deep);
+  background:var(--ice-bg);border:1px solid var(--ice-bd);margin-bottom:12px;line-height:1.45;
 }
 .evo-submit-btn{
-  width:100%;appearance:none;border:0;border-radius:11px;padding:11px 16px;cursor:pointer;
+  width:100%;appearance:none;border:0;border-radius:11px;padding:12px 16px;cursor:pointer;
   background:linear-gradient(135deg,var(--ocean),var(--ocean-deep));color:#fff;
-  font-size:14px;font-weight:700;box-shadow:0 8px 20px rgba(24,116,205,.22);
+  font-size:14.5px;font-weight:700;box-shadow:0 8px 20px rgba(24,116,205,.22);
 }
+.evo-submit-btn:hover:not(:disabled){filter:brightness(1.06)}
 .evo-submit-btn:disabled{opacity:.65;cursor:not-allowed}
 .evo-form-status{
   margin-top:10px;padding:9px 12px;border-radius:10px;font-size:13px;display:none;
@@ -304,49 +334,20 @@ export function renderEvolutionBoardMarkup(options: {
         <a class="btn-secondary" href="/evolution" id="evoViewAllLink">查看全部进化记录与说明 →</a>
       </div>`;
 
-  return `
-    <div class="evo-summary" id="evoSummaryStrip">
-      <div class="evo-stat">
-        <div class="evo-stat-val" id="evoPendingCount">${pendingText}</div>
-        <div class="evo-stat-lbl">待今晚分拣</div>
-      </div>
-      <div class="evo-stat">
-        <div class="evo-stat-val" id="evoPlannedCount">${plannedText}</div>
-        <div class="evo-stat-lbl">已立项</div>
-      </div>
-      <div class="evo-stat">
-        <div class="evo-stat-val" id="evoInProgressCount">${inProgressText}</div>
-        <div class="evo-stat-lbl">开发中</div>
-      </div>
-      <div class="evo-stat">
-        <div class="evo-stat-val" id="evoShippedCount">${shippedText}</div>
-        <div class="evo-stat-lbl">已上线</div>
-      </div>
-      <div class="evo-stat">
-        <div class="evo-stat-val evo-stat-sm" id="evoLastTriagedAt">${lastTriagedText}</div>
-        <div class="evo-stat-lbl">上次自动分拣</div>
-      </div>
-    </div>
+  const formTitleTag = isPage
+    ? `<div class="evo-form-head">
+          <h2 class="evo-form-title" id="evoFormHeading">提交问题或建议</h2>
+          <span class="evo-form-pill">匿名免登录</span>
+        </div>`
+    : `<h3 class="evo-form-title" id="evoFormHeading">提交问题或建议</h3>`;
 
-    <div class="${noticeClass}" id="evoDisabledNotice" role="status">
-      当前环境尚未绑定独立反馈存储（<code>FEEDBACK_KV</code>），看板处于只读降级模式。您也可以前往
-      <a href="${GITHUB_REPO_URL}/issues" target="_blank" rel="noopener">GitHub Issues ↗</a> 提交建议。
-    </div>
+  const formWrapTag = isPage ? 'section' : 'aside';
+  const formWrapClass = isPage ? 'evo-form-card evo-form-primary' : 'evo-form-card';
 
-    ${filterTabsHtml}
-
-    <div class="evo-grid">
-      <div>
-        <div class="evo-cards" id="evoPlanList">
-          ${initialCardsHtml}
-        </div>
-        ${moreLinkHtml}
-      </div>
-
-      <aside class="evo-form-card" id="submit-feedback">
-        <h3>提交产品反馈 / 改进建议</h3>
+  const formCardHtml = `<${formWrapTag} class="${formWrapClass}" id="submit-feedback" aria-labelledby="evoFormHeading">
+        ${formTitleTag}
         <p class="evo-form-sub">
-          提交后会先返回本地回执并计入「待今晚分拣」，每晚 22:00 清洗去重并创建 Issue，审核通过后结构化上墙。
+          提交即返本地回执，原文不公开；每晚 22:00 统一分拣建 Issue。
         </p>
         <form id="evoFeedbackForm" novalidate>
           <div class="evo-field-row">
@@ -392,12 +393,10 @@ export function renderEvolutionBoardMarkup(options: {
           </div>
 
           <div class="evo-privacy-tip">
-            🔒 隐私提醒：<strong>请勿填写手机号、真实车牌或个人隐私</strong>。提交前需在页面停留至少 3 秒以防机器刷屏。
+            🔒 隐私提醒：<strong>请勿填写手机号、真实车牌或个人隐私</strong>；提交前需停留至少 3 秒以防机器刷屏。
           </div>
 
-          <button type="submit" class="evo-submit-btn" id="evoSubmitBtn"${submitDisabledAttr}>
-            提交建议（进入今晚 22:00 分拣队列）
-          </button>
+          <button type="submit" class="evo-submit-btn" id="evoSubmitBtn"${submitDisabledAttr}>提交建议</button>
           <div class="evo-form-status" id="evoFormStatus" aria-live="polite"></div>
         </form>
 
@@ -405,7 +404,89 @@ export function renderEvolutionBoardMarkup(options: {
           <div class="evo-receipt-head">我的本次会话回执（仅保存在当前浏览器）</div>
           <div class="evo-receipt-list" id="evoReceiptList"></div>
         </div>
-      </aside>
+      </${formWrapTag}>`;
+
+  const disabledNoticeHtml = `<div class="${noticeClass}" id="evoDisabledNotice" role="status">
+      当前环境尚未绑定独立反馈存储（<code>FEEDBACK_KV</code>），看板处于只读降级模式。您也可以前往
+      <a href="${GITHUB_REPO_URL}/issues" target="_blank" rel="noopener">GitHub Issues ↗</a> 提交建议。
+    </div>`;
+
+  if (isPage) {
+    return `
+    ${disabledNoticeHtml}
+
+    <div class="evo-grid-form-first">
+      ${formCardHtml}
+
+      <section class="evo-board-col" aria-labelledby="evoBoardHeading">
+        <div class="evo-board-head">
+          <h2 class="evo-board-title" id="evoBoardHeading">公开进化进度</h2>
+          <div class="evo-board-sync">上次分拣：<span id="evoLastTriagedAt">${lastTriagedText}</span></div>
+        </div>
+
+        <div class="evo-summary evo-summary-compact" id="evoSummaryStrip">
+          <div class="evo-stat">
+            <div class="evo-stat-val" id="evoPendingCount">${pendingText}</div>
+            <div class="evo-stat-lbl">待今晚分拣</div>
+          </div>
+          <div class="evo-stat">
+            <div class="evo-stat-val" id="evoPlannedCount">${plannedText}</div>
+            <div class="evo-stat-lbl">已立项</div>
+          </div>
+          <div class="evo-stat">
+            <div class="evo-stat-val" id="evoInProgressCount">${inProgressText}</div>
+            <div class="evo-stat-lbl">开发中</div>
+          </div>
+          <div class="evo-stat">
+            <div class="evo-stat-val" id="evoShippedCount">${shippedText}</div>
+            <div class="evo-stat-lbl">已上线</div>
+          </div>
+        </div>
+
+        ${filterTabsHtml}
+
+        <div class="evo-cards" id="evoPlanList">
+          ${initialCardsHtml}
+        </div>
+      </section>
+    </div>`;
+  }
+
+  return `
+    <div class="evo-summary" id="evoSummaryStrip">
+      <div class="evo-stat">
+        <div class="evo-stat-val" id="evoPendingCount">${pendingText}</div>
+        <div class="evo-stat-lbl">待今晚分拣</div>
+      </div>
+      <div class="evo-stat">
+        <div class="evo-stat-val" id="evoPlannedCount">${plannedText}</div>
+        <div class="evo-stat-lbl">已立项</div>
+      </div>
+      <div class="evo-stat">
+        <div class="evo-stat-val" id="evoInProgressCount">${inProgressText}</div>
+        <div class="evo-stat-lbl">开发中</div>
+      </div>
+      <div class="evo-stat">
+        <div class="evo-stat-val" id="evoShippedCount">${shippedText}</div>
+        <div class="evo-stat-lbl">已上线</div>
+      </div>
+      <div class="evo-stat">
+        <div class="evo-stat-val evo-stat-sm" id="evoLastTriagedAt">${lastTriagedText}</div>
+        <div class="evo-stat-lbl">上次自动分拣</div>
+      </div>
+    </div>
+
+    ${disabledNoticeHtml}
+
+    <div class="evo-grid">
+      <div>
+        <div class="evo-cards" id="evoPlanList">
+          ${initialCardsHtml}
+        </div>
+        ${moreLinkHtml}
+      </div>
+
+      ${formCardHtml}
     </div>`;
 }
 
@@ -596,7 +677,7 @@ export function renderEvolutionClientScript(options: { maxCards: number }): stri
       var empty = document.createElement('div');
       empty.className = 'evo-empty';
       empty.textContent = activeFilter === 'all'
-        ? '暂无已公开的进化计划，欢迎在右侧提交第一条建议；每晚 22:00 将自动分拣去重并创建 GitHub Issue。'
+        ? '暂无已公开的进化计划，欢迎提交第一条建议；每晚 22:00 将自动分拣去重并创建 GitHub Issue。'
         : '当前筛选状态下暂无进化计划记录。';
       elPlanList.appendChild(empty);
       return;
@@ -854,8 +935,8 @@ export function renderEvolutionPage(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>公开进化看板与用户反馈 · 隐号挪车 MaskMove</title>
-<meta name="description" content="隐号挪车 · MaskMove 公开自进化看板：访客反馈提交、每晚 22:00 分拣去重、CI 安全门禁验证与人工复核上线透明追踪。">
+<title>问题反馈与进化看板 · 隐号挪车 MaskMove</title>
+<meta name="description" content="隐号挪车 · MaskMove 问题反馈与公开进化看板：直接提交问题或改进建议，每晚 22:00 分拣建 Issue 并追踪上线进度。">
 <style>
 :root{
   --ocean:#1874CD;
@@ -865,7 +946,7 @@ export function renderEvolutionPage(
   --ice-bg:#F5F9FE;
   --ice-bd:#C9E1F6;
   --ink:#0F172A;
-  --slate:#334155;
+  --slate:#1E293B;
   --muted:#64748B;
 }
 *{box-sizing:border-box}
@@ -884,11 +965,11 @@ code{
 .container{max-width:1160px;margin:0 auto;padding:0 20px}
 .topbar{
   position:sticky;top:0;z-index:50;
-  background:rgba(255,255,255,.88);backdrop-filter:blur(12px);
+  background:rgba(255,255,255,.94);backdrop-filter:blur(12px);
   border-bottom:1px solid var(--ice-bd);
 }
 .topbar-in{
-  display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:60px;flex-wrap:wrap;
+  display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:56px;flex-wrap:wrap;
 }
 .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:16px;color:var(--ink)}
 .brand-dot{
@@ -903,37 +984,33 @@ code{
   padding:5px 11px;border-radius:999px;background:var(--ice);border:1px solid var(--ice-bd);color:var(--ocean-deep);
 }
 .evo-hero{
-  background:linear-gradient(155deg,#FFFFFF 0%,#EAF4FF 52%,#DCEEFF 100%);
-  border-bottom:1px solid var(--ice-bd);padding:40px 0 34px;
+  background:#fff;border-bottom:1px solid var(--ice-bd);padding:24px 0 20px;
 }
-.eyebrow{
-  display:inline-block;padding:4px 11px;border-radius:999px;margin-bottom:10px;
-  background:rgba(24,116,205,.1);border:1px solid rgba(24,116,205,.22);
-  color:var(--ocean-deep);font-size:12px;font-weight:700;letter-spacing:.04em;
+@media(max-width:640px){.evo-hero{padding:18px 0 16px}}
+.evo-hero h1{
+  margin:0;font-size:clamp(24px,3vw,30px);font-weight:800;line-height:1.28;
+  letter-spacing:-.015em;color:#0F172A;
 }
-.evo-hero h1{margin:0;font-size:28px;line-height:1.28;color:var(--ink)}
-.evo-hero p{margin:10px 0 0;color:var(--slate);max-width:780px;font-size:14.5px}
-.section{padding:40px 0;background:#fff;border-bottom:1px solid var(--ice-bd)}
-.sec-alt{background:var(--ice-bg)}
-.sec-head{margin-bottom:20px}
-.sec-tag{font-size:11.5px;font-weight:800;letter-spacing:.08em;color:var(--ocean)}
-.sec-head h2{margin:4px 0 6px;font-size:22px;color:var(--ink)}
-.sec-head p{margin:0;color:var(--muted);font-size:14px}
-.loop-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-@media(max-width:920px){.loop-grid{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:560px){.loop-grid{grid-template-columns:1fr}}
-.loop-card{
-  background:var(--ice-bg);border:1px solid var(--ice-bd);border-radius:14px;padding:15px;
+.evo-hero-sub{margin:8px 0 0;color:#334155;max-width:760px;font-size:14.5px;line-height:1.6}
+.evo-main{padding:24px 0 36px;background:var(--ice-bg);border-bottom:1px solid var(--ice-bd)}
+.evo-loop-section{padding:20px 0;background:#fff;border-bottom:1px solid var(--ice-bd)}
+.evo-loop-label{margin:0 0 10px;font-size:13px;font-weight:800;color:var(--ocean-deep)}
+.evo-steps{
+  list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;
 }
-.loop-step{font-size:11.5px;font-weight:800;color:var(--ocean);margin-bottom:5px}
-.loop-card h3{margin:0 0 6px;font-size:15px;color:var(--ink)}
-.loop-card p{margin:0;font-size:13px;color:var(--slate);line-height:1.55}
-.btn-secondary{
-  display:inline-flex;align-items:center;gap:6px;padding:10px 16px;border-radius:12px;font-weight:700;font-size:14px;
-  background:#fff;border:1px solid var(--ice-bd);color:var(--ocean-deep);
+@media(max-width:920px){.evo-steps{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:520px){.evo-steps{grid-template-columns:1fr}}
+.evo-step{
+  display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:12px;
+  background:var(--ice-bg);border:1px solid var(--ice-bd);font-size:12.5px;color:var(--slate);line-height:1.45;
 }
+.evo-step-num{
+  flex:0 0 22px;height:22px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;
+  background:var(--ocean);color:#fff;font-size:11.5px;font-weight:800;
+}
+.evo-step strong{display:block;color:var(--ink);font-size:13px;margin-bottom:2px}
 .footer{
-  padding:26px 0 34px;background:#fff;color:var(--muted);font-size:13px;text-align:center;
+  padding:22px 0 30px;background:#fff;color:var(--muted);font-size:13px;text-align:center;
 }
 .footer-links{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;margin-bottom:8px;font-weight:600}
 ${EVOLUTION_WIDGET_CSS}
@@ -949,9 +1026,9 @@ ${EVOLUTION_WIDGET_CSS}
     <nav class="nav">
       <a href="/">← 项目主页</a>
       <a href="/demo">双端 Demo</a>
-      <a href="#loop">运行机制</a>
-      <a href="#evolution-board">进化计划</a>
       <a href="#submit-feedback">提交反馈</a>
+      <a href="#evolution-board">进化进度</a>
+      <a href="#loop">处理流程</a>
       <a class="nav-ext" href="${GITHUB_REPO_URL}" target="_blank" rel="noopener">GitHub ↗</a>
     </nav>
   </div>
@@ -959,54 +1036,38 @@ ${EVOLUTION_WIDGET_CSS}
 
 <section class="evo-hero">
   <div class="container">
-    <div class="eyebrow">MASKMOVE SELF-EVOLVING LOOP · 物理隔离反馈与透明迭代</div>
-    <h1>公开进化看板与用户反馈中心</h1>
-    <p>
-      所有访客建议均写入物理隔离的独立存储空间（与挪车业务及车主密钥完全零交叉）。未审核原文绝不公开展示，仅在每晚 22:00 完成脱敏去重、生成 GitHub Issue 并通过自动化安全门禁与人工复核后，以结构化状态公开追踪。
-    </p>
+    <h1>问题反馈与进化看板</h1>
+    <p class="evo-hero-sub">有使用问题或改进建议请直接在下方提交；每晚 22:00 自动分拣建 Issue，人工复核上线后同步公开进度。</p>
   </div>
 </section>
 
-<section id="loop" class="section">
+<main id="evolution-board" class="evo-main">
   <div class="container">
-    <div class="sec-head">
-      <span class="sec-tag">HOW IT WORKS</span>
-      <h2>四阶段受控自进化闭环</h2>
-      <p>安全边界先行：每一步均有确定性门禁把关，不触碰车主隐私与高危代码红线。</p>
-    </div>
-    <div class="loop-grid">
-      <article class="loop-card">
-        <div class="loop-step">STAGE 01 · 匿名提交</div>
-        <h3>蜜罐 + 停留签名入队</h3>
-        <p>表单内置 3 秒停留 HMAC 票据、设备冷却与全站每日熔断，自动掩码手机号，回执仅存本地会话。</p>
-      </article>
-      <article class="loop-card">
-        <div class="loop-step">STAGE 02 · 每晚 22:00 分拣</div>
-        <h3>不可信沙箱清洗建 Issue</h3>
-        <p>剔除广告与恶意注入，合并同类反馈并按确定性关键词规则划分 <code>tier:auto</code> 或 <code>tier:human-review</code>。</p>
-      </article>
-      <article class="loop-card">
-        <div class="loop-step">STAGE 03 · 门禁实测</div>
-        <h3>CI + 本地 workerd 冒烟</h3>
-        <p>按文件路径白名单隔离修改，自动补充回归测试并跑通 Prettier / ESLint / Typecheck / Vitest / 冒烟。</p>
-      </article>
-      <article class="loop-card">
-        <div class="loop-step">STAGE 04 · 人工复核上线</div>
-        <h3>Owner Review 合并部署</h3>
-        <p>所有 PR 必须经车主人工 Review 合并部署，看板同步变更为「已上线」并附带 Issue / PR 追溯链接。</p>
-      </article>
-    </div>
-  </div>
-</section>
-
-<section id="evolution-board" class="section sec-alt">
-  <div class="container">
-    <div class="sec-head">
-      <span class="sec-tag">EVOLUTION BOARD</span>
-      <h2>公开演进记录与实时反馈</h2>
-      <p>支持按状态筛选全部历史计划；所有 GitHub 链接与摘要文本均经过严格白名单校验。</p>
-    </div>
     ${renderEvolutionBoardMarkup({ mode: 'page', bootstrap: safeBootstrap })}
+  </div>
+</main>
+
+<section id="loop" class="evo-loop-section" aria-labelledby="evoLoopHeading">
+  <div class="container">
+    <h2 class="evo-loop-label" id="evoLoopHeading">处理流程 · 独立反馈库与车主数据物理隔离</h2>
+    <ol class="evo-steps">
+      <li class="evo-step">
+        <span class="evo-step-num" aria-hidden="true">1</span>
+        <div><strong>匿名提交</strong>自动掩码手机号，回执仅存本地浏览器</div>
+      </li>
+      <li class="evo-step">
+        <span class="evo-step-num" aria-hidden="true">2</span>
+        <div><strong>每晚 22:00 分拣</strong>去重清洗并创建公开 GitHub Issue</div>
+      </li>
+      <li class="evo-step">
+        <span class="evo-step-num" aria-hidden="true">3</span>
+        <div><strong>门禁验证</strong>白名单隔离改动并通过自动化测试</div>
+      </li>
+      <li class="evo-step">
+        <span class="evo-step-num" aria-hidden="true">4</span>
+        <div><strong>复核上线公示</strong>人工审合并部署后同步更新看板状态</div>
+      </li>
+    </ol>
   </div>
 </section>
 

@@ -1,4 +1,5 @@
 import { buildAmapUrl, buildBaiduMapsUrl, buildGeoPoint } from '../geo';
+import { LANDING_VIDEO } from '../landing-video';
 import { renderQrSvg } from '../qrcode';
 import { sanitizeMultilineText, sanitizeSingleLineText } from '../security';
 import {
@@ -304,8 +305,8 @@ export function renderLandingPage(mode: 'landing' | 'demo' = 'landing', publicBa
         微信扫一扫 0 秒直达通知车主，支持飞书 + PushPlus 多渠道并发、30 秒语音电话叫醒、车主接单可控开放电话，以及纯离线 300 DPI / A4 实体码牌一键生成。
       </p>
       <div class="hero-ctas">
-        <a class="btn-primary" href="#demo">▶ 立即体验双端互动 Demo</a>
-        <a class="btn-secondary" href="/demo">🖥️ 全屏双端工作台</a>
+        <a class="btn-primary" href="#video"><span aria-hidden="true">▶</span> 看 38 秒演示</a>
+        <a class="btn-secondary" href="#demo">体验双端互动 Demo</a>
         <a class="btn-ghost" href="https://github.com/litianc/parking-plate-miniapp" target="_blank" rel="noopener">GitHub 源码 ↗</a>
       </div>
     </div>
@@ -330,6 +331,45 @@ export function renderLandingPage(mode: 'landing' | 'demo' = 'landing', publicBa
         <div class="m-lbl">Serverless 边缘自托管</div>
         <div class="m-sub">Cloudflare Workers + KV 免费额度即可跑满</div>
       </div>
+    </div>
+  </div>
+</section>
+
+<section id="video" class="film" aria-labelledby="film-title">
+  <div class="container">
+    <div class="film-head">
+      <h2 id="film-title">从扫码通知到车主接单</h2>
+      <a href="/demo">体验双端互动 <span aria-hidden="true">→</span></a>
+    </div>
+    <div class="film-player">
+      <video controls playsinline webkit-playsinline preload="none" width="1920" height="1080"
+        aria-labelledby="film-title" aria-describedby="film-caption"
+        poster="/media/maskmove.e48f9d19.webp" src="${LANDING_VIDEO}">
+        当前浏览器不支持视频播放。<a href="/demo">进入互动演示</a>
+      </video>
+      <button type="button" hidden aria-label="播放 38 秒双端演示">▶</button>
+    </div>
+    <p id="film-error" role="status" hidden>视频暂时无法播放，<a href="/demo">进入互动演示</a>也能体验完整流程。</p>
+    <script>
+      (function(){
+        var video = document.querySelector('.film-player video');
+        var button = document.querySelector('.film-player button');
+        var error = document.getElementById('film-error');
+        if (!video.play) return;
+        button.hidden = false;
+        function showError(){ button.hidden = true; error.hidden = false; }
+        video.addEventListener('error', showError);
+        video.addEventListener('play', function(){ button.hidden = true; error.hidden = true; });
+        button.addEventListener('click', function(){
+          video.focus({preventScroll:true});
+          var playback = video.play();
+          if (playback) playback.catch(showError);
+        });
+      })();
+    </script>
+    <div class="film-foot">
+      <span id="film-caption">38 秒 · 扫码人发送提醒，车主回复预计到达时间，双方无需交换手机号。</span>
+      <a href="${LANDING_VIDEO}" target="_blank" rel="noopener">直接打开 MP4 ↗</a>
     </div>
   </div>
 </section>
@@ -626,6 +666,33 @@ code{
 .m-val{font-size:20px;font-weight:800;color:var(--ocean-deep)}
 .m-lbl{font-size:13.5px;font-weight:700;margin-top:4px;color:var(--ink)}
 .m-sub{font-size:12px;color:var(--muted);margin-top:3px}
+
+.film{padding:36px 0;background:#fff;scroll-margin-top:60px}
+.film .container{max-width:1000px}
+.film-head,.film-foot{display:flex;align-items:center;justify-content:space-between;gap:8px 20px;flex-wrap:wrap}
+.film-head{margin-bottom:16px;font-weight:700}
+.film-head h2{margin:0;font-size:24px}
+.film-player{position:relative}
+.film-player button{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);cursor:pointer;
+  width:68px;height:68px;padding:0 0 0 5px;border:3px solid #fff;border-radius:50%;
+  background:var(--ocean-deep);color:white;font-size:26px;box-shadow:0 4px 22px #0006;
+}
+.film-player button:hover{background:var(--ocean)}
+.film-player button:focus-visible{outline:3px solid var(--sky);outline-offset:4px}
+.film video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:var(--dark);border-radius:16px}
+.film-foot{margin-top:12px;font-size:13px;color:var(--slate)}
+.film a{color:var(--ocean-deep)}
+.film a:hover{text-decoration:underline}
+@media(max-width:920px){.film{scroll-margin-top:100px}}
+@media(max-width:600px){
+  .film{padding:24px 0;scroll-margin-top:114px}
+  .film-head h2{font-size:20px}
+  .film-head{font-size:14px}
+  .film video{border-radius:10px}
+  .film-player button{width:60px;height:60px;font-size:22px}
+}
+@media(max-width:360px){.film{scroll-margin-top:154px}}
 
 /* Dual-Screen Interactive Demo Stage */
 .demo-stage{
